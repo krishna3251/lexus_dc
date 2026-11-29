@@ -61,8 +61,13 @@ class AutoroleCog(commands.Cog, name="Autorole"):
         if col is None:
             return False
         async for doc in col.find():
-            view = ReactionRoleView(doc.get("roles", []))
-            self.bot.add_view(view, message_id=doc.get("message_id"))
+            try:
+                roles = {int(role["role_id"]): role for role in doc["roles"]}
+                if not 1 <= len(roles) <= 25 or not doc.get("message_id"):
+                    continue
+                self.bot.add_view(ReactionRoleView(list(roles.values())), message_id=int(doc["message_id"]))
+            except (KeyError, TypeError, ValueError):
+                logger.warning("Skipping malformed stored reaction panel")
         return True
 
     @tasks.loop(seconds=30)
@@ -131,7 +136,7 @@ class AutoroleCog(commands.Cog, name="Autorole"):
         desc_lines = [f"{emoji1 or '🔘'} — {role1.mention}"]
 
         for role, emoji in [(role2, emoji2), (role3, emoji3)]:
-            if role:
+            if role and all(row["role_id"] != role.id for row in roles_data):
                 roles_data.append({"role_id": role.id, "label": role.name, "emoji": emoji})
                 desc_lines.append(f"{emoji or '🔘'} — {role.mention}")
 

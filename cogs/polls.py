@@ -6,6 +6,7 @@ and optional auto-close after a duration.
 import discord
 from discord.ext import commands, tasks
 from discord import app_commands
+from uuid import uuid4
 import time
 from pymongo.errors import PyMongoError
 import logging
@@ -101,57 +102,63 @@ class PollsCog(commands.Cog, name="Polls"):
         if col is None:
             return
 
-        now = time.time()
-        cursor = col.find({"close_at": {"$lte": now}})
-        expired = await cursor.to_list(length=20)
-
-        for poll in expired:
+        for _ in range(20):
+            now = time.time()
+            lease = uuid4().hex
             try:
-                channel = self.bot.get_channel(poll["channel_id"]) or await self.bot.fetch_channel(poll["channel_id"])
-                msg = await channel.fetch_message(poll["message_id"])
-            except discord.NotFound:
-                await col.delete_one({"_id": poll["_id"]})
-                continue
-            except discord.HTTPException:
-                continue
+                poll = await col.find_one_and_update(
+                    {"close_at": {"$lte": now}, "failed": {"$ne": True},
+                     "$or": [{"retry_at": {"$exists": False}}, {"retry_at": {"$lte": now}}]},
+                    {"$set": {"lease": lease, "retry_at": now + 300}}, sort=[("close_at", 1)])
+                if poll is None:
+                    return
+                key = {"_id": poll["_id"], "lease": lease}
+                try:
+                    channel = self.bot.get_channel(poll["channel_id"]) or await self.bot.fetch_channel(poll["channel_id"])
+                    msg = await channel.fetch_message(poll["message_id"])
+                    if not poll.get("results_posted"):
+                        await msg.edit(embed=self._results(msg, poll))
+                        await col.update_one(key, {"$set": {"results_posted": True}})
+                    await msg.clear_reactions()
+                    await col.delete_one(key)
+                except (discord.HTTPException, KeyError, ValueError) as exc:
+                    attempts = poll.get("attempts", 0) + 1
+                    await col.update_one(key, {"$set": {"attempts": attempts, "failed": attempts >= 5,
+                        "retry_at": now + 60 * attempts, "last_error": type(exc).__name__}})
+            except PyMongoError as exc:
+                logger.warning("Poll storage unavailable (%s)", type(exc).__name__)
+                return
 
-            # Tally votes
-            results = []
-            for i, opt in enumerate(poll["options"]):
-                emoji = NUMBER_EMOJIS[i]
-                reaction = discord.utils.get(msg.reactions, emoji=emoji)
-                count = (reaction.count - int(reaction.me)) if reaction else 0  # subtract bot's reaction
-                results.append((opt, count))
+    @staticmethod
+    def _results(msg, poll):
+        # Tally votes
+        results = []
+        for i, opt in enumerate(poll["options"]):
+            emoji = NUMBER_EMOJIS[i]
+            reaction = discord.utils.get(msg.reactions, emoji=emoji)
+            count = (reaction.count - int(reaction.me)) if reaction else 0  # subtract bot's reaction
+            results.append((opt, count))
 
-            results.sort(key=lambda x: x[1], reverse=True)
+        results.sort(key=lambda x: x[1], reverse=True)
 
-            lines = []
-            for opt, count in results:
-                bar = "█" * min(count, 20)
-                lines.append(f"**{opt}** — {count} vote{'s' if count != 1 else ''} {bar}")
+        lines = []
+        for opt, count in results:
+            bar = "█" * min(count, 20)
+            lines.append(f"**{opt}** — {count} vote{'s' if count != 1 else ''} {bar}")
 
-            embed = discord.Embed(
-                title=f"📊 Poll Closed: {poll['question']}",
-                description="\n".join(lines),
-                color=discord.Color.gold(),
-            )
-            highest = results[0][1] if results else 0
-            winners = [option for option, count in results if count == highest]
-            if not highest:
-                embed.add_field(name="Result", value="No votes")
-            else:
-                embed.add_field(name="Winner" if len(winners) == 1 else "Tie", value=", ".join(winners))
+        embed = discord.Embed(
+            title=f"📊 Poll Closed: {poll['question']}",
+            description="\n".join(lines),
+            color=discord.Color.gold(),
+        )
+        highest = results[0][1] if results else 0
+        winners = [option for option, count in results if count == highest]
+        if not highest:
+            embed.add_field(name="Result", value="No votes")
+        else:
+            embed.add_field(name="Winner" if len(winners) == 1 else "Tie", value=", ".join(winners))
 
-            try:
-                await msg.edit(embed=embed)
-            except discord.HTTPException:
-                continue
-
-            await col.delete_one({"_id": poll["_id"]})
-            try:
-                await msg.clear_reactions()
-            except discord.HTTPException:
-                logger.info("Could not clear reactions on closed poll %s", msg.id)
+        return embed
 
     @poll_closer.before_loop
     async def before_poll_closer(self):

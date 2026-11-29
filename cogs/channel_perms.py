@@ -71,6 +71,17 @@ PERMISSION_MAP = {
 }
 
 
+def can_change(channel, actor, role, permission):
+    for member in (actor, channel.guild.me):
+        rights = channel.permissions_for(member)
+        if not (rights.view_channel and rights.manage_channels and rights.manage_roles
+                and getattr(rights, permission, False)):
+            return False
+        if member.id != channel.guild.owner_id and role >= member.top_role:
+            return False
+    return not role.managed
+
+
 class PermissionButton(ui.Button):
     def __init__(self, style: ButtonStyle, custom_id: str, label: str, emoji: str = None):
         super().__init__(style=style, label=label, emoji=emoji, custom_id=custom_id)
@@ -84,7 +95,12 @@ class PermissionButton(ui.Button):
             current_value = getattr(role_perms, self.perm_key, False)
             new_value = not current_value
 
-            await view.channel.set_permissions(view.role, **{self.perm_key: new_value})
+            if not can_change(view.channel, interaction.user, view.role, self.perm_key):
+                await interaction.response.send_message("Insufficient permissions in this channel.", ephemeral=True)
+                return
+            overwrite = view.channel.overwrites_for(view.role)
+            setattr(overwrite, self.perm_key, new_value)
+            await view.channel.set_permissions(view.role, overwrite=overwrite)
 
             state_text = "ENABLED" if new_value else "DISABLED"
             color = discord.Color.green() if new_value else discord.Color.red()
@@ -185,7 +201,12 @@ class ChannelPermsCog(commands.Cog, name="ChannelPerms"):
             return
 
         try:
-            await ctx.channel.set_permissions(role, **{perm_key: state_value})
+            if not can_change(ctx.channel, ctx.author, role, perm_key):
+                await ctx.send("Insufficient permissions in this channel.")
+                return
+            overwrite = ctx.channel.overwrites_for(role)
+            setattr(overwrite, perm_key, state_value)
+            await ctx.channel.set_permissions(role, overwrite=overwrite)
             color = discord.Color.green() if state_value else discord.Color.red()
             state_label = "ENABLED" if state_value else "DISABLED"
 

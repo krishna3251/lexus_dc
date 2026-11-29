@@ -44,7 +44,10 @@ class GuildStructureSnapshot:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data.update(schema_version=2, roles={str(k): v for k, v in self.roles.items()},
+                    channels={str(k): v for k, v in self.channels.items()})
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> GuildStructureSnapshot:

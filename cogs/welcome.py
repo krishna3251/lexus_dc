@@ -6,10 +6,23 @@ join position, account age. Optional DM on join.
 import discord
 from discord.ext import commands
 from discord import app_commands
+from string import Formatter
 import logging
 import mongo_helper
 
 logger = logging.getLogger(__name__)
+
+
+def valid_template(template, fields):
+    if not template:
+        return True
+    if len(template) > 1500:
+        return False
+    try:
+        return all(key is None or (key in fields and not spec and not conversion)
+                   for _, key, spec, conversion in Formatter().parse(template))
+    except ValueError:
+        return False
 
 
 class WelcomeCog(commands.Cog, name="Welcome"):
@@ -27,6 +40,9 @@ class WelcomeCog(commands.Cog, name="Welcome"):
     )
     @app_commands.default_permissions(manage_guild=True)
     async def set_welcome(self, interaction: discord.Interaction, channel: discord.TextChannel, message: str = None):
+        if not valid_template(message, {"user", "server", "count"}):
+            await interaction.response.send_message("Use only {user}, {server} or {count} in a short template.", ephemeral=True)
+            return
         data = {"welcome_channel": channel.id}
         if message:
             data["welcome_message"] = message
@@ -44,6 +60,9 @@ class WelcomeCog(commands.Cog, name="Welcome"):
     )
     @app_commands.default_permissions(manage_guild=True)
     async def set_goodbye(self, interaction: discord.Interaction, channel: discord.TextChannel, message: str = None):
+        if not valid_template(message, {"user", "server"}):
+            await interaction.response.send_message("Use only {user} or {server} in a short template.", ephemeral=True)
+            return
         data = {"goodbye_channel": channel.id}
         if message:
             data["goodbye_message"] = message
@@ -56,6 +75,9 @@ class WelcomeCog(commands.Cog, name="Welcome"):
     @app_commands.describe(message="DM message ({user} = name, {server} = server name). Leave empty to disable.")
     @app_commands.default_permissions(manage_guild=True)
     async def set_welcome_dm(self, interaction: discord.Interaction, message: str = None):
+        if not valid_template(message, {"user", "server"}):
+            await interaction.response.send_message("Use only {user} or {server} in a short template.", ephemeral=True)
+            return
         if message:
             await mongo_helper.update_guild_config(interaction.guild_id, {"welcome_dm": message})
             await interaction.response.send_message("✅ Welcome DM set.", ephemeral=True)
@@ -78,6 +100,8 @@ class WelcomeCog(commands.Cog, name="Welcome"):
                     "welcome_message",
                     "Welcome {user} to **{server}**! You are member #{count}. 🎉",
                 )
+                if not valid_template(raw_msg, {"user", "server", "count"}):
+                    raw_msg = "Welcome {user}!"
                 text = raw_msg.format(
                     user=member.mention,
                     server=member.guild.name,
@@ -99,16 +123,16 @@ class WelcomeCog(commands.Cog, name="Welcome"):
 
                 try:
                     await channel.send(embed=embed)
-                except discord.Forbidden:
+                except discord.HTTPException:
                     pass
 
         # Welcome DM
         dm_msg = cfg.get("welcome_dm")
-        if dm_msg:
+        if dm_msg and valid_template(dm_msg, {"user", "server"}):
             text = dm_msg.format(user=member.name, server=member.guild.name)
             try:
                 await member.send(text)
-            except discord.Forbidden:
+            except discord.HTTPException:
                 pass
 
     @commands.Cog.listener()
@@ -123,6 +147,8 @@ class WelcomeCog(commands.Cog, name="Welcome"):
             return
 
         raw_msg = cfg.get("goodbye_message", "**{user}** has left **{server}**. 😢")
+        if not valid_template(raw_msg, {"user", "server"}):
+            raw_msg = "{user} has left {server}."
         text = raw_msg.format(user=str(member), server=member.guild.name)
 
         embed = discord.Embed(
@@ -137,7 +163,7 @@ class WelcomeCog(commands.Cog, name="Welcome"):
 
         try:
             await channel.send(embed=embed)
-        except discord.Forbidden:
+        except discord.HTTPException:
             pass
 
 

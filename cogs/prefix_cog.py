@@ -11,7 +11,6 @@ import mongo_helper
 
 logger = logging.getLogger(__name__)
 
-OWNER_ID = 486555340670894080
 DEFAULT_PREFIX = "lx "
 
 
@@ -35,8 +34,8 @@ class PrefixCog(commands.Cog, name="Prefix"):
     @app_commands.describe(prefix="New prefix (max 5 chars)")
     @app_commands.default_permissions(manage_guild=True)
     async def set_prefix(self, interaction: discord.Interaction, prefix: str):
-        if len(prefix) > 5:
-            await interaction.response.send_message("❌ Prefix must be 5 characters or fewer.", ephemeral=True)
+        if not prefix.strip() or not prefix.isprintable() or len(prefix) > 5:
+            await interaction.response.send_message("❌ Choose 1–5 printable characters, including a visible character.", ephemeral=True)
             return
 
         await mongo_helper.update_guild_config(interaction.guild_id, {"prefix": prefix})
@@ -51,7 +50,7 @@ class PrefixCog(commands.Cog, name="Prefix"):
     @commands.command(name="resetprefix", hidden=True)
     async def reset_prefix(self, ctx: commands.Context):
         """Owner-only: reset a guild's prefix to default."""
-        if ctx.author.id != OWNER_ID:
+        if not await self.bot.is_owner(ctx.author):
             return
         await mongo_helper.update_guild_config(ctx.guild.id, {"prefix": DEFAULT_PREFIX})
         await ctx.send(f"✅ Prefix reset to `{DEFAULT_PREFIX}`")

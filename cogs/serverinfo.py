@@ -96,7 +96,7 @@ class ServerInfo(commands.Cog):
         # Population metrics
         embed.add_field(
             name="POPULATION",
-            value=f"```yaml\nTOTAL: {guild.member_count}\nHUMANS: {human_count}\nBOTS: {bot_count}\nONLINE: {online_count}\nOFFLINE: {offline_count}```",
+            value=f"```yaml\nTOTAL: {guild.member_count}\nHUMANS: {human_count}\nBOTS: {bot_count}\nONLINE: {online_count if self.bot.intents.presences else 'Unavailable'}\nOFFLINE: {offline_count if self.bot.intents.presences else 'Unavailable'}```",
             inline=True
         )
 

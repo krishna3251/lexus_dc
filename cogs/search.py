@@ -11,7 +11,6 @@ from typing import List, Optional, Dict, Any
 logger = logging.getLogger(__name__)
 YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY")
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
-HELP_LOGGER_WEBHOOK = os.getenv("HELP_LOGGER_WEBHOOK")
 GOOGLE_CSE_ID = os.getenv("GOOGLE_CSE_ID")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 
@@ -42,7 +41,7 @@ class YoutubeView(View):
             await interaction.response.send_message("You cannot use these controls.", ephemeral=True)
             return
             
-        self.current_index -= 1
+        self.current_index = max(0, self.current_index - 1)
         
         # Update button states
         self.previous_button.disabled = self.current_index == 0
@@ -59,7 +58,7 @@ class YoutubeView(View):
             await interaction.response.send_message("You cannot use these controls.", ephemeral=True)
             return
             
-        self.current_index += 1
+        self.current_index = min(len(self.videos) - 1, self.current_index + 1)
         
         # Update button states
         self.previous_button.disabled = self.current_index == 0
@@ -117,6 +116,7 @@ class YoutubeView(View):
 class GoogleView(View):
     def __init__(self, results: List[Dict[str, Any]], author_id: int):
         super().__init__(timeout=60)
+        self.next_button.disabled = len(results) <= 1
         self.results = results
         self.current_index = 0
         self.author_id = author_id
@@ -127,7 +127,7 @@ class GoogleView(View):
             await interaction.response.send_message("You cannot use these controls.", ephemeral=True)
             return
             
-        self.current_index -= 1
+        self.current_index = max(0, self.current_index - 1)
         
         # Update button states
         self.previous_button.disabled = self.current_index == 0
@@ -144,7 +144,7 @@ class GoogleView(View):
             await interaction.response.send_message("You cannot use these controls.", ephemeral=True)
             return
             
-        self.current_index += 1
+        self.current_index = min(len(self.results) - 1, self.current_index + 1)
         
         # Update button states
         self.previous_button.disabled = self.current_index == 0
@@ -154,15 +154,6 @@ class GoogleView(View):
             embed=self.create_embed(),
             view=self
         )
-    
-    @discord.ui.button(label="Visit", style=discord.ButtonStyle.url, emoji="🔗")
-    async def visit_button(self, interaction: discord.Interaction, button: Button):
-        if interaction.user.id != self.author_id:
-            await interaction.response.send_message("You cannot use these controls.", ephemeral=True)
-            return
-        
-        # This doesn't actually get called for URL buttons - Discord handles them directly
-        pass
     
     def create_embed(self) -> discord.Embed:
         result = self.results[self.current_index]
@@ -236,7 +227,7 @@ class WeatherView(View):
             await interaction.response.send_message("You cannot use these controls.", ephemeral=True)
             return
             
-        self.forecast_day -= 1
+        self.forecast_day = max(0, self.forecast_day - 1)
         
         # Update button states
         self.previous_day_button.disabled = self.forecast_day == 0
@@ -253,7 +244,7 @@ class WeatherView(View):
             await interaction.response.send_message("You cannot use these controls.", ephemeral=True)
             return
             
-        self.forecast_day += 1
+        self.forecast_day = min(4, self.forecast_day + 1)
         
         # Update button states
         self.previous_day_button.disabled = self.forecast_day == 0
@@ -412,8 +403,6 @@ class SearchFeatures(commands.Cog):
     )
     @app_commands.describe(location="The city or location to get weather for")
     async def weather(self, ctx, *, location: str):
-        # Log the command usage
-        await self.log_command_usage(ctx, f"Weather command used for '{location}'")
         
         # Show typing indicator
         async with ctx.typing():
@@ -443,8 +432,8 @@ class SearchFeatures(commands.Cog):
                 await ctx.reply(embed=view.create_embed(), view=view)
                 
             except Exception as e:
-                await ctx.reply(f"❌ An error occurred: {str(e)}")
-                raise e
+                logger.warning("Search request failed (%s)", type(e).__name__)
+                await ctx.reply("Search is unavailable right now. Please try again later.")
     
     @commands.hybrid_command(
         name="youtube",
@@ -452,8 +441,6 @@ class SearchFeatures(commands.Cog):
     )
     @app_commands.describe(query="The search term for YouTube videos")
     async def youtube(self, ctx, *, query: str):
-        # Log the command usage
-        await self.log_command_usage(ctx, f"YouTube search for '{query}'")
         
         # Show typing indicator
         async with ctx.typing():
@@ -480,8 +467,8 @@ class SearchFeatures(commands.Cog):
                 await ctx.reply(embed=view.create_embed(), view=view)
                 
             except Exception as e:
-                await ctx.reply(f"❌ An error occurred: {str(e)}")
-                raise e
+                logger.warning("Search request failed (%s)", type(e).__name__)
+                await ctx.reply("Search is unavailable right now. Please try again later.")
     
     @commands.hybrid_command(
         name="google",
@@ -489,8 +476,6 @@ class SearchFeatures(commands.Cog):
     )
     @app_commands.describe(query="The search term for Google")
     async def google(self, ctx, *, query: str):
-        # Log the command usage
-        await self.log_command_usage(ctx, f"Google search for '{query}'")
         
         # Show typing indicator
         async with ctx.typing():
@@ -517,48 +502,9 @@ class SearchFeatures(commands.Cog):
                 await ctx.reply(embed=view.create_embed(), view=view)
                 
             except Exception as e:
-                await ctx.reply(f"❌ An error occurred: {str(e)}")
-                raise e
+                logger.warning("Search request failed (%s)", type(e).__name__)
+                await ctx.reply("Search is unavailable right now. Please try again later.")
                 
-    async def log_command_usage(self, ctx, message):
-        """Log command usage to the specified webhook"""
-        if not HELP_LOGGER_WEBHOOK:
-            return
-            
-        try:
-            webhook = discord.Webhook.from_url(HELP_LOGGER_WEBHOOK, session=self.session)
-            
-            embed = discord.Embed(
-                title="Command Used",
-                description=message,
-                color=0x5865F2,
-                timestamp=datetime.datetime.now()
-            )
-            
-            embed.add_field(
-                name="User", 
-                value=f"{ctx.author} ({ctx.author.id})", 
-                inline=True
-            )
-            
-            embed.add_field(
-                name="Channel", 
-                value=f"{ctx.channel} ({ctx.channel.id})", 
-                inline=True
-            )
-            
-            if ctx.guild:
-                embed.add_field(
-                    name="Server", 
-                    value=f"{ctx.guild.name} ({ctx.guild.id})", 
-                    inline=True
-                )
-            
-            await webhook.send(embed=embed)
-        except Exception:
-            # Silently fail if webhook logging doesn't work
-            pass
-
 async def setup(bot):
     await bot.add_cog(SearchFeatures(bot))
     logger.info("✅ SearchFeatures cog loaded")

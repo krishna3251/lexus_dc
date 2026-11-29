@@ -2,7 +2,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import datetime
-import asyncio
+from security.lockdown import lockdown_manager
 import time
 import logging
 
@@ -13,7 +13,7 @@ class SlashCommandsCog(commands.Cog):
     
     def __init__(self, bot):
         self.bot = bot
-        self.start_time = discord.utils.utcnow()
+        self.start_time = time.monotonic()
     
     # -------- Ping Command --------
     @app_commands.command(name="pinginfo", description="Check the bot's latency and uptime")
@@ -36,20 +36,8 @@ class SlashCommandsCog(commands.Cog):
         api_latency = (end_time - start_time) * 1000
         websocket_latency = self.bot.latency * 1000
         
-        # Get database latency (example implementation)
-        db_start_time = time.perf_counter()
-        try:
-            # Placeholder for DB operation
-            await asyncio.sleep(0.01)
-            db_available = True
-        except Exception:
-            db_available = False
-        db_end_time = time.perf_counter()
-        db_latency = (db_end_time - db_start_time) * 1000
-        
-        # Calculate uptime
-        current_time = datetime.datetime.utcnow()
-        delta = current_time - self.start_time
+        current_time = discord.utils.utcnow()
+        delta = datetime.timedelta(seconds=time.monotonic() - self.start_time)
         days = delta.days
         hours, remainder = divmod(delta.seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
@@ -86,8 +74,7 @@ class SlashCommandsCog(commands.Cog):
             name="⏱️ Latency",
             value=(
                 f"**API:** {api_latency:.2f}ms\n"
-                f"**WebSocket:** {websocket_latency:.2f}ms\n"
-                f"**Database:** {db_latency:.2f}ms"
+                f"**WebSocket:** {websocket_latency:.2f}ms"
             ),
             inline=True
         )
@@ -121,21 +108,24 @@ class SlashCommandsCog(commands.Cog):
         channel = channel or interaction.channel
         
         # Check permissions
-        if not interaction.user.guild_permissions.manage_channels:
+        if not isinstance(channel, discord.TextChannel) or not (channel.permissions_for(interaction.user).view_channel and channel.permissions_for(interaction.user).manage_channels):
             await interaction.response.send_message("❌ You don't have permission to manage channels.", ephemeral=True)
             return
             
         # Check if the bot has permissions
-        if not interaction.guild.me.guild_permissions.manage_channels:
+        if not channel.permissions_for(interaction.guild.me).manage_channels:
             await interaction.response.send_message("❌ I don't have permission to manage channels.", ephemeral=True)
             return
         
         # Get the @everyone role
-        everyone_role = interaction.guild.default_role
-        
-        # Update the channel permissions
-        await channel.set_permissions(everyone_role, send_messages=False, reason=f"Channel locked by {interaction.user} - {reason}")
-        
+        if not all(channel.permissions_for(m).manage_roles for m in (interaction.user, interaction.guild.me)):
+            await interaction.response.send_message("Manage Roles is required in this channel.", ephemeral=True)
+            return
+        result = await lockdown_manager.channel_lock(interaction.guild, channel, reason, release=False)
+        if not result.success:
+            await interaction.response.send_message(result.error, ephemeral=True)
+            return
+
         # Respond with success message
         embed = discord.Embed(
             title="🔒 Channel Locked",
@@ -160,21 +150,24 @@ class SlashCommandsCog(commands.Cog):
         channel = channel or interaction.channel
         
         # Check permissions
-        if not interaction.user.guild_permissions.manage_channels:
+        if not isinstance(channel, discord.TextChannel) or not (channel.permissions_for(interaction.user).view_channel and channel.permissions_for(interaction.user).manage_channels):
             await interaction.response.send_message("❌ You don't have permission to manage channels.", ephemeral=True)
             return
             
         # Check if the bot has permissions
-        if not interaction.guild.me.guild_permissions.manage_channels:
+        if not channel.permissions_for(interaction.guild.me).manage_channels:
             await interaction.response.send_message("❌ I don't have permission to manage channels.", ephemeral=True)
             return
         
         # Get the @everyone role
-        everyone_role = interaction.guild.default_role
-        
-        # Update the channel permissions
-        await channel.set_permissions(everyone_role, send_messages=None, reason=f"Channel unlocked by {interaction.user} - {reason}")
-        
+        if not all(channel.permissions_for(m).manage_roles for m in (interaction.user, interaction.guild.me)):
+            await interaction.response.send_message("Manage Roles is required in this channel.", ephemeral=True)
+            return
+        result = await lockdown_manager.channel_lock(interaction.guild, channel, reason, release=True)
+        if not result.success:
+            await interaction.response.send_message(result.error, ephemeral=True)
+            return
+
         # Respond with success message
         embed = discord.Embed(
             title="🔓 Channel Unlocked",
@@ -199,12 +192,12 @@ class SlashCommandsCog(commands.Cog):
         channel = channel or interaction.channel
         
         # Check permissions
-        if not interaction.user.guild_permissions.manage_channels:
+        if not isinstance(channel, discord.TextChannel) or not (channel.permissions_for(interaction.user).view_channel and channel.permissions_for(interaction.user).manage_channels):
             await interaction.response.send_message("❌ You don't have permission to manage channels.", ephemeral=True)
             return
             
         # Check if the bot has permissions
-        if not interaction.guild.me.guild_permissions.manage_channels:
+        if not channel.permissions_for(interaction.guild.me).manage_channels:
             await interaction.response.send_message("❌ I don't have permission to manage channels.", ephemeral=True)
             return
         

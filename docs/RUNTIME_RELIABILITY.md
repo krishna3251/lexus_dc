@@ -95,3 +95,14 @@ BOM values, unrelated working directories, policy preservation, automatic
 recovery, status output, HTTP access and AI hierarchy. The full offline suite
 passes 228 tests on Python 3.12. Live Discord/Groq credentials and the deployed
 process were not available for validation.
+
+
+## Security recovery and private reporting
+
+MongoDB stores each trusted snapshot in `security_baseline_versions`. Lexus reads the older baseline collection when a server has no versioned snapshot. A successful capture requires a confirmed database write during NORMAL state.
+
+Quarantine records store the original role IDs before a member edit. A pending record can mean Discord accepted the edit while the database acknowledgement failed. The release command uses that record even if the configured quarantine role has since changed. A missing record blocks automatic role restoration. Administrators must review assignments made by older role-only code individually.
+
+New security incident, event and action records expire after 30 days when MongoDB can create the TTL indexes. Older records without an expiry field require a separate data-retention decision. The owner digest covers the preceding UTC day and goes privately to the guild owner and configured bot owner. A delivery with an unknown outcome stays recorded for review to avoid a duplicate DM.
+
+`/health` reports HTTP process liveness. `/ready` requires a ready Discord client and its required cogs. `/stats` requires the configured API key. Database availability and Discord permission coverage can vary independently of these endpoints.

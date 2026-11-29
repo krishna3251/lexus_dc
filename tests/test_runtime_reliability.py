@@ -248,14 +248,15 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
 class MongoTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_ping_closes_client_without_logging_uri(self):
         client = MagicMock()
+        client.close = AsyncMock()
         client.admin.command = AsyncMock(side_effect=RuntimeError("secret-uri"))
         with patch.object(mongo_helper, "_client", None), patch.object(mongo_helper, "_db", None), \
              patch.dict("os.environ", {"MONGO_URI": "mongodb://unused.invalid"}), \
-             patch.object(mongo_helper, "AsyncIOMotorClient", return_value=client), \
+             patch.object(mongo_helper, "AsyncMongoClient", return_value=client), \
              self.assertLogs("mongo_helper", level="ERROR") as logs:
             self.assertIsNone(await mongo_helper.connect())
             self.assertIsNone(mongo_helper.get_db())
-        client.close.assert_called_once()
+        client.close.assert_awaited_once()
         self.assertNotIn("secret-uri", " ".join(logs.output))
 
     async def test_offline_karma_warns_once_per_outage(self):

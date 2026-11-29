@@ -1,3 +1,5 @@
+from contextlib import suppress
+from services.cache import TTLCache
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -71,49 +73,31 @@ class PromptType(Enum):
 # ================== MEMORY ==================
 
 class MemoryStore:
-    """Thread-safe memory store for user code history"""
-    
+    """Short-lived code context scoped to its author and audience."""
+
     def __init__(self, max_chars: int):
-        self.data = {}
+        self.data = TTLCache(max_size=256, default_ttl=1800)
         self.max_chars = max_chars
-        self._lock = asyncio.Lock()
-    
-    async def get(self, user_id: int) -> Optional[str]:
-        """Retrieve stored code for a user"""
-        async with self._lock:
-            try:
-                return self.data.get(user_id)
-            except Exception as e:
-                logger.error(f"Error retrieving memory for user {user_id}: {e}")
-                raise MemoryException(f"Failed to retrieve memory: {e}")
-    
-    async def set(self, user_id: int, content: str) -> None:
-        """Store code for a user with size limit"""
-        async with self._lock:
-            try:
-                if not content:
-                    logger.warning(f"Attempted to store empty content for user {user_id}")
-                    return
-                
-                trimmed_content = content[-self.max_chars:]
-                self.data[user_id] = trimmed_content
-                logger.info(f"Stored {len(trimmed_content)} chars for user {user_id}")
-            except Exception as e:
-                logger.error(f"Error storing memory for user {user_id}: {e}")
-                raise MemoryException(f"Failed to store memory: {e}")
-    
-    async def clear(self, user_id: int) -> bool:
-        """Clear stored code for a user"""
-        async with self._lock:
-            try:
-                if user_id in self.data:
-                    del self.data[user_id]
-                    logger.info(f"Cleared memory for user {user_id}")
-                    return True
-                return False
-            except Exception as e:
-                logger.error(f"Error clearing memory for user {user_id}: {e}")
-                raise MemoryException(f"Failed to clear memory: {e}")
+
+    @staticmethod
+    def scope(message):
+        return message.author.id, getattr(message.guild, "id", None), message.channel.id
+
+    async def get(self, message):
+        return self.data.get(self.scope(message))
+
+    async def set(self, message, content):
+        if content:
+            self.data.set(self.scope(message), content[-self.max_chars:])
+
+    async def clear(self, message):
+        return self.data.delete(self.scope(message))
+
+    def clear_guild_history(self, user_id, guild_id):
+        for scope in self.data.keys():
+            if scope[:2] == (user_id, guild_id):
+                self.data.delete(scope)
+
 
 # ================== CODE SPLITTER ==================
 
@@ -512,6 +496,8 @@ class CodeCog(commands.Cog):
     async def _validate_file(self, file: discord.Attachment) -> str:
         """Validate and read file content"""
         try:
+            if file.size > 4 * self.config.MAX_FILE_CHARS:
+                raise FileSizeException("Attachment exceeds the input byte limit.")
             raw = await file.read()
             code_text = raw.decode("utf-8", errors="ignore")
             
@@ -540,8 +526,10 @@ class CodeCog(commands.Cog):
             return
 
         if not self.enabled:
+            if message.content.lower().split()[:2] in (["lex", "code"], ["lex", "review"], ["lex", "analyze"], ["lex", "memory"]):
+                await message.channel.send("The coding assistant is disabled.")
             return
-        
+
         content = message.content.strip()
         content_lower = content.lower()
         
@@ -571,7 +559,7 @@ class CodeCog(commands.Cog):
         status_msg = await message.channel.send("🧠 Lexus is thinking...")
         
         try:
-            previous = await self.memory.get(message.author.id)
+            previous = await self.memory.get(message)
             
             user_prompt = self.prompt_builder.build_user_prompt(
                 instruction=task,
@@ -584,13 +572,15 @@ class CodeCog(commands.Cog):
             
             code = await self.llm_service.call(system_prompt, user_prompt, user_id=message.author.id, guild_id=getattr(message.guild, "id", None))
             
-            await self.memory.set(message.author.id, code)
-            await status_msg.delete()
+            await self.memory.set(message, code)
+            with suppress(discord.HTTPException):
+                await status_msg.delete()
             await self.output_handler.send_code(message.channel, code)
             
         except Exception as e:
             logger.error(f"Error in lex code: {e}")
-            await status_msg.delete()
+            with suppress(discord.HTTPException):
+                await status_msg.delete()
             error_msg = self._format_error_message(e)
             await message.channel.send(error_msg)
     
@@ -630,15 +620,17 @@ class CodeCog(commands.Cog):
             
             result = await self.llm_service.call(system_prompt, user_prompt, user_id=message.author.id, guild_id=getattr(message.guild, "id", None))
             
-            await self.memory.set(message.author.id, result)
-            await status_msg.delete()
+            await self.memory.set(message, result)
+            with suppress(discord.HTTPException):
+                await status_msg.delete()
             
             new_filename = f"improved_{file.filename}"
             await self.output_handler.send_code(message.channel, result, filename=new_filename)
             
         except Exception as e:
             logger.error(f"Error in lex review: {e}")
-            await status_msg.delete()
+            with suppress(discord.HTTPException):
+                await status_msg.delete()
             error_msg = self._format_error_message(e)
             await message.channel.send(error_msg)
     
@@ -663,7 +655,8 @@ class CodeCog(commands.Cog):
             
             analysis = await self.llm_service.call(system_prompt, code_text, user_id=message.author.id, guild_id=getattr(message.guild, "id", None))
             
-            await status_msg.delete()
+            with suppress(discord.HTTPException):
+                await status_msg.delete()
             
             if len(analysis) < 4000:
                 embed = discord.Embed(
@@ -684,14 +677,15 @@ class CodeCog(commands.Cog):
             
         except Exception as e:
             logger.error(f"Error in lex analyze: {e}")
-            await status_msg.delete()
+            with suppress(discord.HTTPException):
+                await status_msg.delete()
             error_msg = self._format_error_message(e)
             await message.channel.send(error_msg)
     
     async def _handle_memory_clear(self, message: discord.Message):
         """Handle: lex memory"""
         try:
-            cleared = await self.memory.clear(message.author.id)
+            cleared = await self.memory.clear(message)
             
             if cleared:
                 await message.channel.send("✅ Code memory cleared successfully!")

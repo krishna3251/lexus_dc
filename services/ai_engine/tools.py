@@ -84,6 +84,11 @@ class ToolRegistry:
         permission = AIPermissionGuard.check(spec, context, allow_mutations=True)
         if not permission.allowed:
             return {"success": False, "error": permission.reason}
+        if name in {"get_recent_audit_logs", "get_recent_security_incidents", "get_security_status"}:
+            destination = {"get_recent_audit_logs": "Server Settings → Audit Log",
+                           "get_recent_security_incidents": "/security logs",
+                           "get_security_status": "/security status"}[name]
+            return {"success": False, "error": f"Staff data is private. Open {destination}."}
         properties = spec.parameters.get("properties", {})
         if spec.parameters.get("additionalProperties") is False and arguments.keys() - properties.keys():
             return {"success": False, "error": "Unknown tool arguments"}
@@ -172,6 +177,8 @@ class ToolRegistry:
             try:
                 from security.engine import security_engine
                 cfg = await security_engine.get_guild_config(guild.id)
+                if cfg.policy_unavailable:
+                    return False, "Security policy unavailable."
                 protected_roles = set(cfg.protected_roles)
                 if member.id in cfg.trusted_users or any(role.id in protected_roles for role in member.roles):
                     return False, "Target is protected by server security policy."
@@ -189,6 +196,12 @@ class ToolRegistry:
                 from security.engine import security_engine
 
                 cfg = await security_engine.get_guild_config(guild.id)
+                if cfg.policy_unavailable:
+                    return False, "Security policy unavailable."
+                if not guild.me or not all(channel.permissions_for(m).view_channel
+                        and channel.permissions_for(m).manage_roles and channel.permissions_for(m).manage_channels
+                        for m in (user, guild.me)):
+                    return False, "Missing effective permissions in target channel."
                 protected = set(cfg.protected_channels)
                 if cfg.security_log_channel_id:
                     protected.add(cfg.security_log_channel_id)
@@ -679,7 +692,7 @@ async def _ban_member(
     reason = str(arguments["reason"]).strip()[:300]
     await guild.ban(
         member,
-        reason=f"Lexus AI: {reason}",
+        reason=f"Lexus AI: {reason}", delete_message_seconds=0,
     )
     _audit_ai_action(guild, context.user, "ban_member", member.id, reason)
     return {"member_id": member.id, "action": "ban"}
@@ -696,13 +709,10 @@ async def _lock_channel(
         raise ValueError("Only text channels can be locked by this tool.")
 
     reason = str(arguments["reason"]).strip()[:300]
-    overwrite = channel.overwrites_for(guild.default_role)
-    overwrite.send_messages = False
-    await channel.set_permissions(
-        guild.default_role,
-        overwrite=overwrite,
-        reason=f"Lexus AI: {reason}",
-    )
+    from security.lockdown import lockdown_manager
+    result = await lockdown_manager.channel_lock(guild, channel, f"Lexus AI: {reason}")
+    if not result.success:
+        raise ValueError(result.error)
     _audit_ai_action(guild, context.user, "lock_channel", channel.id, reason)
     return {"channel_id": channel.id, "action": "lock_channel"}
 

@@ -114,7 +114,6 @@ class RaidDetector:
                 confidence=0.90,
                 reason=f"Distributed raid signature ({len(matching_actors)} distinct actors sharing pattern)",
                 metadata={
-                    "pattern": pattern_signature,
                     "distinct_actors_count": len(matching_actors),
                     "actors": list(matching_actors)[:10]
                 }

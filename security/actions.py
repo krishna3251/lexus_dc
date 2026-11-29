@@ -15,6 +15,7 @@ from security.models import (
     ActionResult,
     GuildSecurityConfig
 )
+from security.quarantine import quarantine_manager
 from security.lockdown import lockdown_manager
 from security.event_tracker import TokenBucket
 from core.permissions import can_bot_act_on_member, can_bot_manage_role
@@ -60,7 +61,7 @@ class ActionEngine:
         now = time.time()
 
         # Handle simulation (audit mode)
-        if is_simulated or config.security_mode == "audit":
+        if is_simulated or config.security_mode != "enforce" or config.policy_unavailable:
             if action not in (SecurityActionType.LOG, SecurityActionType.ALERT):
                 security_logger.event(
                     incident_id="AUDIT_SIM",
@@ -161,7 +162,7 @@ class ActionEngine:
         """Send a professional security alert embed to configured log channel."""
         log_channel_id = config.security_log_channel_id
         if not log_channel_id:
-            return ActionResult(success=True, action=SecurityActionType.ALERT, reason="No log channel configured")
+            return ActionResult(success=False, action=SecurityActionType.ALERT, error="No log channel configured")
 
         channel = guild.get_channel(log_channel_id)
         if not channel or not isinstance(channel, discord.TextChannel):
@@ -242,44 +243,10 @@ class ActionEngine:
         if not target_id:
             return ActionResult(success=False, action=SecurityActionType.QUARANTINE, error="No target_id provided")
 
-        key = (guild.id, "quarantine", target_id)
-        if self._idempotency_cache.contains(key):
-            return ActionResult(
-                success=True,
-                action=SecurityActionType.QUARANTINE,
-                target_id=target_id,
-                reason="Member already quarantined",
-                idempotent_skip=True
-            )
-
         member = guild.get_member(target_id)
         if not member:
             return ActionResult(success=False, action=SecurityActionType.QUARANTINE, error="Member not in guild")
-
-        bot = bot_member or guild.me
-        can_act, check_reason = can_bot_act_on_member(bot, member, "manage_roles")
-        if not can_act:
-            security_logger.hierarchy_failure(guild.id, "QUARANTINE", target_id, check_reason)
-            return ActionResult(success=False, action=SecurityActionType.QUARANTINE, target_id=target_id, error=check_reason)
-
-        # Fetch quarantine role
-        role_id = config.quarantine_role_id
-        role = guild.get_role(role_id) if role_id else None
-        if not role:
-            # Fallback to timeout if no quarantine role configured
-            return await self._execute_timeout(guild, target_id, f"Quarantine role missing; applying timeout: {reason}", bot)
-
-        can_manage, manage_reason = can_bot_manage_role(bot, role)
-        if not can_manage:
-            security_logger.hierarchy_failure(guild.id, "QUARANTINE", role_id, manage_reason)
-            return ActionResult(success=False, action=SecurityActionType.QUARANTINE, target_id=target_id, error=manage_reason)
-
-        try:
-            await member.add_roles(role, reason=f"Lexus Security Quarantine: {reason}")
-            self._idempotency_cache.set(key, time.time())
-            return ActionResult(success=True, action=SecurityActionType.QUARANTINE, target_id=target_id, reason=reason)
-        except Exception as e:
-            return ActionResult(success=False, action=SecurityActionType.QUARANTINE, target_id=target_id, error=str(e))
+        return await quarantine_manager.quarantine_member(guild, member, reason, config)
 
     async def _execute_kick(
         self,
@@ -325,7 +292,7 @@ class ActionEngine:
                 return ActionResult(success=False, action=SecurityActionType.BAN, target_id=target_id, error=check_reason)
 
         try:
-            await guild.ban(discord.Object(id=target_id), reason=f"Lexus Security: {reason}", delete_message_days=1)
+            await guild.ban(discord.Object(id=target_id), reason=f"Lexus Security: {reason}", delete_message_seconds=0)
             return ActionResult(success=True, action=SecurityActionType.BAN, target_id=target_id, reason=reason)
         except Exception as e:
             return ActionResult(success=False, action=SecurityActionType.BAN, target_id=target_id, error=str(e))

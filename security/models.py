@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass, field, asdict
 from enum import Enum, unique
 from typing import Optional, Any
+from core.config import config as core_config
 from core.events import SecurityEventType
 
 
@@ -138,6 +139,7 @@ class ActionResult:
 class GuildSecurityConfig:
     guild_id: int
     security_enabled: bool = True
+    policy_unavailable: bool = False
     security_mode: str = "enforce"  # "audit" or "enforce"
     profile: SecurityProfile = SecurityProfile.STANDARD
     quarantine_role_id: Optional[int] = None
@@ -173,8 +175,9 @@ class GuildSecurityConfig:
 
         return cls(
             guild_id=data["guild_id"],
-            security_enabled=data.get("security_enabled", True),
-            security_mode=data.get("security_mode", "enforce"),
+            security_enabled=core_config.security_enabled and data.get("security_enabled", True),
+            security_mode=data.get("security_mode", core_config.security_mode),
+            policy_unavailable=data.get("policy_unavailable", False),
             profile=profile,
             quarantine_role_id=data.get("quarantine_role_id"),
             security_log_channel_id=data.get("security_log_channel_id"),
@@ -184,8 +187,8 @@ class GuildSecurityConfig:
             trusted_bots=data.get("trusted_bots", []),
             protected_roles=data.get("protected_roles", []),
             protected_channels=data.get("protected_channels", []),
-            action_budget_limit=data.get("action_budget_limit", 10),
-            action_budget_window=data.get("action_budget_window", 10.0),
+            action_budget_limit=data.get("action_budget_limit", core_config.action_budget_limit),
+            action_budget_window=data.get("action_budget_window", core_config.action_budget_window),
             spam_enabled=data.get("spam_enabled", True),
             raid_enabled=data.get("raid_enabled", True),
             antinuke_enabled=data.get("antinuke_enabled", True),

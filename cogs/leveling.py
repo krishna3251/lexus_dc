@@ -36,6 +36,8 @@ class LevelingCog(commands.Cog, name="Leveling"):
         if message.author.bot or not message.guild:
             return
 
+        if (await self.bot.get_context(message)).valid:
+            return
         user_id = message.author.id
         guild_id = message.guild.id
         now = time.time()
@@ -103,6 +105,11 @@ class LevelingCog(commands.Cog, name="Leveling"):
             color=discord.Color.blurple(),
         )
         embed.set_thumbnail(url=user.display_avatar.url)
+        col = mongo_helper.get_collection("levels")
+        if col is not None and record:
+            ahead = await col.count_documents({"guild_id": interaction.guild_id,
+                "$or": [{"total_xp": {"$gt": total_xp}}, {"total_xp": total_xp, "user_id": {"$lt": user.id}}]})
+            embed.add_field(name="Server rank", value=f"#{ahead + 1}", inline=True)
         embed.add_field(name="Level", value=str(level), inline=True)
         embed.add_field(name="Total XP", value=f"{total_xp:,}", inline=True)
         embed.add_field(
@@ -121,7 +128,7 @@ class LevelingCog(commands.Cog, name="Leveling"):
             await interaction.response.send_message("Leveling database not available.", ephemeral=True)
             return
 
-        cursor = col.find({"guild_id": interaction.guild_id}).sort("total_xp", -1).limit(10)
+        cursor = col.find({"guild_id": interaction.guild_id}).sort([("total_xp", -1), ("user_id", 1)]).limit(10)
         rows = await cursor.to_list(length=10)
 
         if not rows:

@@ -79,7 +79,8 @@ class ImageInputTests(unittest.IsolatedAsyncioTestCase):
             answer = await cog._run(author, None, SimpleNamespace(id=2), 'samja ye',
                                     source_message=source, attachments=[attachment])
             self.assertEqual(answer, 'Answer')
-            self.assertTrue(cog.engine.ask.await_args.args[0].images[0].startswith('data:image/png;base64,'))
+            self.assertEqual(cog.engine.ask.await_args.kwargs['attachments'], [attachment])
+            attachment.read.assert_not_awaited()
             self.assertEqual([call.args[0] for call in source.add_reaction.await_args_list],
                              ['⏳', '✅' if success else '❌'])
             source.remove_reaction.assert_awaited_once_with('⏳', author)

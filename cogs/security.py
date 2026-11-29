@@ -6,7 +6,10 @@ and routes Discord gateway events to the central SecurityEngine.
 
 from __future__ import annotations
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
+from datetime import datetime, timezone
+from pymongo.errors import PyMongoError
+from security.digest import daily_digest
 from discord import app_commands
 import time
 import logging
@@ -63,6 +66,31 @@ class SecurityCog(commands.Cog, name="Security"):
         security_engine.bot = bot
         security_engine.start_background_workers()
 
+    async def cog_load(self):
+        self.owner_digest.start()
+
+    async def cog_unload(self):
+        self.owner_digest.cancel()
+
+    @tasks.loop(hours=1)
+    async def owner_digest(self):
+        end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        for guild in self.bot.guilds:
+            try:
+                await daily_digest(self.bot, guild, end)
+            except (discord.HTTPException, PyMongoError) as exc:
+                logger.warning("Owner digest unavailable for guild %s (%s)", guild.id, type(exc).__name__)
+
+    @owner_digest.before_loop
+    async def before_owner_digest(self):
+        await self.bot.wait_until_ready()
+
+    async def interaction_check(self, interaction):
+        if interaction.guild and interaction.user.guild_permissions.administrator:
+            return True
+        await respond(interaction, "A current server administrator is required.", ephemeral=True)
+        return False
+
     security_group = app_commands.Group(
         name="security",
         description="Lexus V3 Security Engine commands",
@@ -116,7 +144,7 @@ class SecurityCog(commands.Cog, name="Security"):
         )
         embed.add_field(name="Telemetry", value=heat_text, inline=False)
         embed.add_field(name="Active Incidents", value=str(len(active_incidents)), inline=True)
-        embed.add_field(name="Total Lifetime Incidents", value=str(len(recent_incidents)), inline=True)
+        embed.add_field(name="Recent Incidents (up to 5)", value=str(len(recent_incidents)), inline=True)
 
         embed.set_footer(text="Lexus Defense Engine V3")
         await respond(interaction, embed=embed, ephemeral=True)
@@ -147,6 +175,9 @@ class SecurityCog(commands.Cog, name="Security"):
             log_msgs.append(f"Security alerts channel set to {log_channel.mention}.")
 
         # Handle quarantine role
+        if quarantine_role and not quarantine_manager.valid_role(guild, quarantine_role):
+            await respond(interaction, "Choose a manageable quarantine role with no guild permissions.", ephemeral=True)
+            return
         if quarantine_role:
             updates["quarantine_role_id"] = quarantine_role.id
             log_msgs.append(f"Quarantine role set to {quarantine_role.mention}.")
@@ -161,13 +192,14 @@ class SecurityCog(commands.Cog, name="Security"):
         # Capture initial baseline
         success, base_msg, _ = await baseline_manager.capture_and_save_baseline(
             guild,
-            security_engine.get_state_machine(guild.id).current_state,
-            force=True
+            security_engine.get_state_machine(guild.id).current_state
         )
         log_msgs.append(base_msg)
 
         if updates:
-            await security_db.save_config(guild.id, updates)
+            if not await security_db.save_config(guild.id, updates):
+                await respond(interaction, "Settings could not be saved.", ephemeral=True)
+                return
             security_engine.invalidate_config_cache(guild.id)
 
         embed = discord.Embed(
@@ -203,7 +235,9 @@ class SecurityCog(commands.Cog, name="Security"):
             updates["profile"] = profile.upper()
 
         if updates:
-            await security_db.save_config(guild.id, updates)
+            if not await security_db.save_config(guild.id, updates):
+                await respond(interaction, "Settings could not be saved.", ephemeral=True)
+                return
             security_engine.invalidate_config_cache(guild.id)
 
         cfg = await security_engine.get_guild_config(guild.id)
@@ -286,10 +320,12 @@ class SecurityCog(commands.Cog, name="Security"):
                 trusted_roles.remove(role.id)
                 msg = f"Removed {role.mention} from trusted roles."
 
-        await security_db.save_config(guild.id, {
+        if not await security_db.save_config(guild.id, {
             "trusted_users": trusted_users,
             "trusted_roles": trusted_roles
-        })
+        }):
+            await respond(interaction, "Trust settings could not be saved.", ephemeral=True)
+            return
         security_engine.invalidate_config_cache(guild.id)
         await respond(interaction, msg or "Trust settings updated.", ephemeral=True)
 
@@ -315,6 +351,9 @@ class SecurityCog(commands.Cog, name="Security"):
             return
         cfg = await security_engine.get_guild_config(guild.id)
 
+        if interaction.user.id != guild.owner_id and interaction.user.top_role <= member.top_role:
+            await respond(interaction, "Your role must be above the target member.", ephemeral=True)
+            return
         if action == "quarantine":
             res = await quarantine_manager.quarantine_member(guild, member, reason or "Manual quarantine", cfg)
         else:
@@ -345,6 +384,9 @@ class SecurityCog(commands.Cog, name="Security"):
             return
         cfg = await security_engine.get_guild_config(guild.id)
 
+        if action == "enable" and (not cfg.lockdown_enabled or cfg.policy_unavailable):
+            await respond(interaction, "Lockdown is disabled or the policy is unavailable.", ephemeral=True)
+            return
         if action == "enable":
             res = await lockdown_manager.lock_guild(guild, reason or "Manual lockdown", cfg)
         else:
@@ -373,7 +415,7 @@ class SecurityCog(commands.Cog, name="Security"):
             return
         if action == "capture":
             state = security_engine.get_state_machine(guild.id).current_state
-            success, msg, _ = await baseline_manager.capture_and_save_baseline(guild, state, force=True)
+            success, msg, _ = await baseline_manager.capture_and_save_baseline(guild, state)
             status_icon = "✅" if success else "⚠️"
             await respond(interaction, f"{status_icon} {msg}", ephemeral=True)
         else:
@@ -393,6 +435,9 @@ class SecurityCog(commands.Cog, name="Security"):
         if not await defer_once(interaction):
             return
 
+        if not (await security_engine.get_guild_config(guild.id)).recovery_enabled:
+            await respond(interaction, "Recovery is disabled for this server.", ephemeral=True)
+            return
         report = await recovery_engine.analyze_damage(guild)
 
         embed = discord.Embed(title="Lexus Recovery Assessment", color=discord.Color.dark_green())
@@ -613,25 +658,42 @@ class SecurityCog(commands.Cog, name="Security"):
 
 
     @commands.Cog.listener()
-    async def on_webhooks_update(self, channel: discord.abc.GuildChannel):
-        guild = channel.guild
-        actor_id, actor_member, audit_meta = await _resolve_audit_actor(
-            guild, discord.AuditLogAction.webhook_create, target_id=None
+    async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry):
+        kinds = {
+            discord.AuditLogAction.webhook_create: SecurityEventType.WEBHOOK_CREATE,
+            discord.AuditLogAction.webhook_update: SecurityEventType.WEBHOOK_UPDATE,
+            discord.AuditLogAction.webhook_delete: SecurityEventType.WEBHOOK_DELETE,
+            discord.AuditLogAction.overwrite_create: SecurityEventType.OVERWRITE_CREATE,
+            discord.AuditLogAction.overwrite_update: SecurityEventType.OVERWRITE_UPDATE,
+            discord.AuditLogAction.overwrite_delete: SecurityEventType.OVERWRITE_DELETE,
+            discord.AuditLogAction.channel_update: SecurityEventType.CHANNEL_UPDATE,
+            discord.AuditLogAction.member_role_update: SecurityEventType.MEMBER_ROLE_UPDATE,
+            discord.AuditLogAction.kick: SecurityEventType.MEMBER_KICK,
+        }
+        kind = kinds.get(entry.action)
+        if kind is None:
+            return
+        guild = entry.guild
+        channel = getattr(entry.after, "channel", None) or getattr(entry.before, "channel", None)
+        target_id = getattr(entry.target, "id", None)
+        event = SecurityEvent(
+            guild_id=guild.id, event_type=kind, actor_id=entry.user_id,
+            target_id=target_id, channel_id=getattr(channel, "id", None),
+            timestamp=entry.created_at.timestamp(), metadata={"audit_id": entry.id},
         )
-        evt = SecurityEvent(
-            guild_id=guild.id,
-            actor_id=actor_id,
-            channel_id=channel.id,
-            event_type=SecurityEventType.WEBHOOK_CREATE,
-            timestamp=time.time(),
-            metadata={"audit": audit_meta},
-        )
-        await security_engine.process_event(
-            evt,
-            guild=guild,
-            member=actor_member,
-            extra_context={"audit_attribution": audit_meta},
-        )
+        context = {}
+        if kind == SecurityEventType.MEMBER_ROLE_UPDATE:
+            before = {role.id for role in getattr(entry.before, "roles", [])}
+            granted = [role for role in getattr(entry.after, "roles", []) if role.id not in before]
+            permissions = 0
+            for role in granted:
+                known_role = guild.get_role(role.id)
+                if known_role is not None:
+                    permissions |= known_role.permissions.value
+            context["after_permissions"] = permissions
+        event.metadata["audit"] = {"audit_id": entry.id, "attribution": "audit_log"}
+        await security_engine.process_event(event, guild=guild, member=guild.get_member(entry.user_id),
+                                            extra_context=context)
 
 
 async def setup(bot: commands.Bot):

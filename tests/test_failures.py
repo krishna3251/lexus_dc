@@ -37,12 +37,12 @@ class TestSecurityFailuresAndResilience(unittest.IsolatedAsyncioTestCase):
         saved = await db.save_config(self.guild_id, {"security_mode": "enforce", "test_field": "val"})
         self.assertFalse(saved)  # Mongo write returns False when offline
         cfg = await db.get_config(self.guild_id)
-        self.assertEqual(cfg.get("test_field"), "val")  # Retrieved from in-memory fallback!
+        self.assertTrue(cfg["policy_unavailable"])
 
         # Incident save & retrieve should fall back to memory
         inc_data = {"incident_id": "INC-TEST-01", "guild_id": self.guild_id, "score": 90.0}
         await db.save_incident(inc_data)
-        retrieved = await db.get_incident("INC-TEST-01")
+        retrieved = await db.get_incident(self.guild_id, "INC-TEST-01")
         self.assertIsNotNone(retrieved)
         self.assertEqual(retrieved.get("score"), 90.0)
 

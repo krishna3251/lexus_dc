@@ -7,9 +7,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 class RoleActionView(ui.View):
-    def __init__(self, original_author_id):
+    def __init__(self, original_author_id, member_ids):
         super().__init__(timeout=300)  # 5 minute timeout
         self.original_author_id = original_author_id
+        self.member_ids = member_ids
         self.is_running = False
         self.should_stop = False
 
@@ -19,6 +20,7 @@ class RoleActionView(ui.View):
             await interaction.response.send_message("⚠️ Process already running!", ephemeral=True)
             return
             
+        self.should_stop = False
         self.is_running = True
         button.disabled = True
         self.stop_button.disabled = False
@@ -30,7 +32,10 @@ class RoleActionView(ui.View):
         role_id = int(role.split("&")[1].split(">")[0])
         actual_role = interaction.guild.get_role(role_id)
         
-        if not actual_role:
+        if (not actual_role or actual_role.managed or not interaction.user.guild_permissions.manage_roles
+                or actual_role >= interaction.guild.me.top_role or
+                (interaction.user.id != interaction.guild.owner_id and actual_role >= interaction.user.top_role)):
+            self.is_running = False
             await interaction.followup.send("⚠️ Role not found! It may have been deleted.", ephemeral=True)
             return
             
@@ -48,19 +53,22 @@ class RoleActionView(ui.View):
         progress_message = await interaction.followup.send(embed=progress_embed)
         
         # Process members in batches
-        total_members = len(interaction.guild.members)
+        total_members = len(self.member_ids)
         if total_members == 0:
             await interaction.followup.send("⚠️ No members found in this guild.", ephemeral=True)
             return
         success_count = 0
         failure_count = 0
         
-        for i, member in enumerate(interaction.guild.members):
+        processed = 0
+        for i, member_id in enumerate(self.member_ids):
             if self.should_stop:
                 break
                 
+            processed += 1
+            member = interaction.guild.get_member(member_id)
             try:
-                if actual_role not in member.roles:  # Only add if they don't have it already
+                if member and actual_role not in member.roles:  # Only add if they don't have it already
                     await member.add_roles(actual_role)
                     success_count += 1
                 
@@ -77,7 +85,10 @@ class RoleActionView(ui.View):
                     )
                     progress_embed.title = f"🔄 MASS ROLE DEPLOYMENT {'ABORTED' if self.should_stop else 'IN PROGRESS'}"
                     
-                    await progress_message.edit(embed=progress_embed)
+                    try:
+                        await progress_message.edit(embed=progress_embed)
+                    except discord.HTTPException:
+                        logger.warning("Mass role progress message unavailable")
                     
                 # Small delay to prevent rate limiting
                 await asyncio.sleep(0.1)
@@ -88,10 +99,9 @@ class RoleActionView(ui.View):
         
         # Final report
         self.is_running = False
-        self.should_stop = False
         
         final_embed = discord.Embed(
-            title="✅ MASS ROLE DEPLOYMENT COMPLETE",
+            title="Mass role assignment stopped" if self.should_stop else "Mass role assignment complete",
             description="```yaml\n[SYSTEM]: Neural identity deployment finalized\n```",
             color=0x00ffaa if not self.should_stop else 0xff3366
         )
@@ -99,7 +109,7 @@ class RoleActionView(ui.View):
         final_embed.add_field(name="Status", value="Complete" if not self.should_stop else "Aborted", inline=True)
         final_embed.add_field(
             name="Results", 
-            value=f"**Success:** {success_count} members\n**Failed:** {failure_count} members\n**Total Processed:** {min(i+1, total_members)}/{total_members}", 
+            value=f"**Success:** {success_count} members\n**Failed:** {failure_count} members\n**Total Processed:** {processed}/{total_members}",
             inline=False
         )
         final_embed.set_footer(text=f"NEO-ROLES SYSTEM v2.0 • Operation completed at {discord.utils.utcnow().strftime('%H:%M:%S UTC')}")
@@ -176,7 +186,8 @@ class MassRoleAddCog(commands.Cog):
             color=0xff9500
         )
         
-        total_members = len([m for m in ctx.guild.members if role not in m.roles])
+        member_ids = [m.id for m in ctx.guild.members if role not in m.roles]
+        total_members = len(member_ids)
         embed.add_field(name="Target Role", value=role.mention, inline=True)
         embed.add_field(name="Operation", value="Mass Addition", inline=True)
         embed.add_field(name="Scope", value=f"{total_members} members without role", inline=True)
@@ -185,7 +196,7 @@ class MassRoleAddCog(commands.Cog):
         embed.set_footer(text="NEO-ROLES SYSTEM v2.0 • This operation may take time depending on server size")
         
         # Create view with buttons
-        view = RoleActionView(ctx.author.id)
+        view = RoleActionView(ctx.author.id, member_ids)
         await ctx.send(embed=embed, view=view)
 
     @commands.command(name="checkrole", help="Shows how many users have a specific role.")

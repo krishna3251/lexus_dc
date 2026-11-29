@@ -76,7 +76,7 @@ class MemberInfo(commands.Cog):
         online_count = len([m for m in guild.members if m.status != discord.Status.offline])
         embed.add_field(
             name="NETWORK STATUS",
-            value=f"```arm\nONLINE:  {online_count}\nOFFLINE: {len(guild.members) - online_count}```",
+            value=f"```arm\nONLINE:  {online_count if self.bot.intents.presences else 'Unavailable'}\nOFFLINE: {len(guild.members) - online_count if self.bot.intents.presences else 'Unavailable'}```",
             inline=False
         )
         
@@ -151,8 +151,8 @@ class MemberInfo(commands.Cog):
 
         # Get Voice Channel status with error handling
         voice_state = member.voice
-        voice_channel = "NULL" if not voice_state or not voice_state.channel else voice_state.channel.name
-        voice_region = "UNKNOWN" if not voice_state or not voice_state.channel else (voice_state.channel.rtc_region or "AUTO")
+        voice_channel = "NULL" if not voice_state or not voice_state.channel else "Connected"
+        voice_region = "UNKNOWN" if not voice_state or not voice_state.channel else "Undisclosed"
 
         # Calculate account age
         account_age_days = (discord.utils.utcnow() - member.created_at).days
@@ -186,7 +186,7 @@ class MemberInfo(commands.Cog):
             discord.Status.offline: "⚫ DISCONNECTED"
         }
         
-        status = status_indicators.get(member.status, "⚪ UNKNOWN")
+        status = status_indicators.get(member.status, "⚪ UNKNOWN") if self.bot.intents.presences else "Unavailable"
             
         embed.add_field(
             name="IDENTITY",

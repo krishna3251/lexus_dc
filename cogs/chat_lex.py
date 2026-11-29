@@ -423,7 +423,7 @@ class LexusBot(commands.Cog):
         self.api_provider = self._detect_provider()
         self.model_name = self._get_model_name()
         
-        self.sessions: Dict[int, UserSession] = {}
+        self.session_store: Dict[tuple, UserSession] = {}
         self.ai_channels: Set[int] = set()
         self.mod_channels: Set[int] = set()
         self.analyzer = BehavioralAnalyzer()
@@ -562,25 +562,29 @@ class LexusBot(commands.Cog):
                 "Please grant them in Server Settings → Roles for me to work properly!"
             )
 
-    def get_user_session(self, user_id: int) -> UserSession:
+    @staticmethod
+    def session_key(message):
+        return message.author.id, getattr(message.guild, "id", None), message.channel.id
+
+    def get_user_session(self, user_id: tuple) -> UserSession:
         """Get or create user session with automatic cleanup."""
         current_time = time.time()
         
         # Clean old sessions (inactive for 1 hour)
-        to_remove = [uid for uid, session in self.sessions.items() 
+        to_remove = [uid for uid, session in self.session_store.items()
                     if current_time - session.last_activity > 3600]
         for uid in to_remove:
-            del self.sessions[uid]
+            del self.session_store[uid]
         
-        if user_id not in self.sessions:
-            self.sessions[user_id] = UserSession(
+        if user_id not in self.session_store:
+            self.session_store[user_id] = UserSession(
                 messages=deque(maxlen=8),
                 last_activity=0
             )
 
         # Do not refresh last_activity merely by reading the session.
         # The caller updates it only after a request passes the cooldown.
-        return self.sessions[user_id]
+        return self.session_store[user_id]
 
     def build_dynamic_system_prompt(self, context: BehavioralContext, 
                                     session: UserSession) -> str:
@@ -844,7 +848,7 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
         if message.channel.id not in self.ai_channels:
             return
 
-        session = self.get_user_session(message.author.id)
+        session = self.get_user_session(self.session_key(message))
         
         # Rate limiting check BEFORE expensive operations
         current_time = time.time()
@@ -903,7 +907,7 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
         Enhanced crisis response with context-aware escalation.
         Only triggers for genuine repeated distress.
         """
-        session = self.get_user_session(message.author.id)
+        session = self.get_user_session(self.session_key(message))
         crisis_level = 3 - context.emotional_safety_level  # Convert to 0-3 scale
         
         # Determine if this is genuine crisis or isolated mention
@@ -937,7 +941,8 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
         if crisis_level >= 2 and session.crisis_mentions >= 2:
             for channel_id in self.mod_channels:
                 channel = self.bot.get_channel(channel_id)
-                if channel:
+                if (message.guild and channel and getattr(channel, "guild", None) == message.guild
+                        and not channel.permissions_for(message.guild.default_role).view_channel):
                     alert = discord.Embed(
                         title="⚠️ Crisis Alert",
                         description=f"User {message.author.mention} in {message.channel.mention} showing repeated distress signals.",
@@ -1077,7 +1082,7 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
         embed.add_field(name="Alert Channels", value=mod_channels_list, inline=False)
         
         # Session statistics
-        embed.add_field(name="Active Sessions", value=str(len(self.sessions)), inline=True)
+        embed.add_field(name="Active Sessions", value=str(sum(1 for key in self.session_store if key[1] == getattr(ctx.guild, "id", None))), inline=True)
         embed.add_field(
             name="API Provider",
             value=f"✅ {self.api_provider.upper()}" if self.api_key else "❌ No API Key",
@@ -1090,9 +1095,11 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
         )
         
         # Mood distribution
-        if self.sessions:
+        if self.session_store:
             mood_counts = {}
-            for session in self.sessions.values():
+            for key, session in self.session_store.items():
+                if key[1] != ctx.guild.id:
+                    continue
                 if session.mood_history:
                     last_mood = list(session.mood_history)[-1]
                     mood_counts[last_mood.value] = mood_counts.get(last_mood.value, 0) + 1
@@ -1119,46 +1126,15 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
     @lexus.command()
     async def sessions(self, ctx):
         """View active user sessions with details."""
-        if not self.sessions:
-            await ctx.send("No active sessions.")
-            return
-        
-        embed = discord.Embed(title="👥 Active Sessions", color=discord.Color.blue())
-        
-        for user_id, session in list(self.sessions.items())[:10]:  # Limit to 10
-            user = self.bot.get_user(user_id)
-            username = user.display_name if user else f"User {user_id}"
-            
-            last_mood = list(session.mood_history)[-1].value if session.mood_history else "unknown"
-            last_intent = list(session.intent_history)[-1].value if session.intent_history else "unknown"
-            
-            session_info = (
-                f"Turns: {session.conversation_turns}\n"
-                f"Mood: {last_mood}\n"
-                f"Intent: {last_intent}\n"
-                f"Crisis mentions: {session.crisis_mentions}"
-            )
-            
-            embed.add_field(name=username, value=session_info, inline=True)
-        
-        if len(self.sessions) > 10:
-            embed.set_footer(text=f"Showing 10 of {len(self.sessions)} sessions")
-        
-        await ctx.send(embed=embed)
+        count = sum(1 for key in self.session_store if key[1] == ctx.guild.id)
+        await ctx.send(f"Active sessions in this server: {count}")
 
     @lexus.command()
     async def reset(self, ctx, user: discord.Member = None):
-        """Reset user session data."""
-        if user:
-            if user.id in self.sessions:
-                del self.sessions[user.id]
-                await ctx.send(f"✅ Reset session for {user.mention}")
-            else:
-                await ctx.send(f"{user.mention} has no active session.")
-        else:
-            count = len(self.sessions)
-            self.sessions.clear()
-            await ctx.send(f"✅ Reset all sessions ({count} cleared)")
+        sessions = [key for key in self.session_store if key[1] == ctx.guild.id and (not user or key[0] == user.id)]
+        for key in sessions:
+            del self.session_store[key]
+        await ctx.send(f"Reset {len(sessions)} sessions in this server.")
 
     @lexus.command()
     async def analyze(self, ctx, *, message: str):
@@ -1216,63 +1192,22 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
 
     @lexus.command()
     async def debug(self, ctx):
-        """Debug API key configuration."""
-        if not ctx.author.guild_permissions.administrator:
+        """Privately report provider readiness to the bot owner."""
+        if not await self.bot.is_owner(ctx.author):
+            await ctx.send("Only the bot owner can request provider diagnostics.")
             return
-        
-        env_vars = [
-            'OPENROUTER_API_KEY',
-            'OPENROUTER_MODEL', 
-            'NVIDIA_API_KEY', 
-            'NGC_API_KEY'
-        ]
-        found_keys = []
-        
-        for var in env_vars:
-            value = os.getenv(var)
-            if value:
-                # Show first 10 and last 4 characters for security
-                if 'MODEL' in var:
-                    masked = value  # Show full model name
-                else:
-                    masked = f"{value[:10]}...{value[-4:]}" if len(value) > 14 else "***"
-                found_keys.append(f"`{var}`: {masked}")
-        
-        embed = discord.Embed(title="🔧 Debug Info", color=discord.Color.yellow())
-        embed.add_field(
-            name="Environment Variables",
-            value="\n".join(found_keys) or "No API keys found",
-            inline=False
-        )
-        embed.add_field(
-            name="Current Provider",
-            value=f"✅ {self.api_provider.upper()}" if self.api_key else "❌ None",
-            inline=True
-        )
-        embed.add_field(
-            name="Current Model",
-            value=self.model_name,
-            inline=True
-        )
-        embed.add_field(
-            name="API Key Status",
-            value="✅ Loaded" if self.api_key else "❌ Missing",
-            inline=True
-        )
-        embed.add_field(
-            name="Session Status",
-            value="✅ Connected" if self.session and not self.session.closed else "❌ Not connected",
-            inline=False
-        )
-        
-        await ctx.send(embed=embed)
+        try:
+            await ctx.author.send(f"Provider configured: {bool(self.api_key)}. "
+                                  f"HTTP session ready: {bool(self.session and not self.session.closed)}.")
+        except discord.Forbidden:
+            await ctx.send("I could not deliver the private diagnostics.")
 
     # ==================== USER COMMANDS ====================
     
     @commands.command()
     async def chat(self, ctx, *, message: str):
         """Chat with Lexus AI anywhere (not just AI channels) - OPTIMIZED."""
-        session = self.get_user_session(ctx.author.id)
+        session = self.get_user_session(self.session_key(ctx.message))
         
         # Rate limiting
         current_time = time.time()
@@ -1346,21 +1281,31 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
             inline=False
         )
         
-        msg = await ctx.send(embed=embed)
-        for emoji in ['😊', '😐', '😔', '❤️']:
+        moods = {"😊": MoodState.CALM, "😐": MoodState.NEUTRAL, "😔": MoodState.SAD, "❤️": MoodState.OVERWHELMED}
+        try:
+            msg = await ctx.author.send(embed=embed)
+        except discord.Forbidden:
+            await ctx.send("Open your DMs to use private check-in.")
+            return
+        for emoji in moods:
             await msg.add_reaction(emoji)
-        
-        # Store check-in for tracking
-        session = self.get_user_session(ctx.author.id)
+        def selected(reaction, user):
+            return user.id == ctx.author.id and reaction.message.id == msg.id and str(reaction.emoji) in moods
+        try:
+            reaction, _ = await self.bot.wait_for("reaction_add", check=selected, timeout=120)
+        except asyncio.TimeoutError:
+            return
+        session = self.get_user_session(self.session_key(ctx.message))
+        session.mood_history.append(moods[str(reaction.emoji)])
         session.conversation_turns += 1
 
     @commands.command()
     async def mymood(self, ctx):
         """View your recent mood history."""
-        session = self.get_user_session(ctx.author.id)
+        session = self.get_user_session(self.session_key(ctx.message))
         
         if not session.mood_history:
-            await ctx.send("I don't have any mood data for you yet. Chat with me for a bit first.")
+            await ctx.author.send("I don't have any mood data for you yet. Chat with me for a bit first.")
             return
         
         embed = discord.Embed(
@@ -1393,13 +1338,13 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
                     inline=False
                 )
         
-        await ctx.send(embed=embed)
+        await ctx.author.send(embed=embed)
 
     @commands.command(name='clearme')
     async def clear_my_data(self, ctx):
         """Clear your own conversation data."""
-        if ctx.author.id in self.sessions:
-            del self.sessions[ctx.author.id]
+        if self.session_key(ctx.message) in self.session_store:
+            del self.session_store[self.session_key(ctx.message)]
             await ctx.send("✅ Your conversation data has been cleared.")
         else:
             await ctx.send("You don't have any active session data.")
@@ -1409,10 +1354,10 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
     @commands.command(name="lexclear", aliases=["clearmemory"])
     async def lex_clear_memory(self, ctx):
         """Clear your Lexus conversation memory."""
-        user_id = ctx.author.id
-        if user_id in self.sessions and self.sessions[user_id].messages:
-            msg_count = len(self.sessions[user_id].messages)
-            del self.sessions[user_id]
+        user_id = self.session_key(ctx.message)
+        if user_id in self.session_store and self.session_store[user_id].messages:
+            msg_count = len(self.session_store[user_id].messages)
+            del self.session_store[user_id]
             await ctx.send(f"✅ Memory cleared. {msg_count} messages removed.")
         else:
             await ctx.send("No messages to clear.")
@@ -1420,9 +1365,9 @@ Remember: You're Lxeus, an AI Discord companion. Be natural, honest and brief.""
     @commands.command(name="lexstats")
     async def lex_stats(self, ctx):
         """Show Lexus conversation statistics."""
-        user_id = ctx.author.id
-        total_users = len(self.sessions)
-        user_msgs = len(self.sessions[user_id].messages) if user_id in self.sessions else 0
+        user_id = self.session_key(ctx.message)
+        total_users = sum(1 for key in self.session_store if key[1] == getattr(ctx.guild, "id", None))
+        user_msgs = len(self.session_store[user_id].messages) if user_id in self.session_store else 0
 
         stats_text = (
             f"**Stats:**\n"

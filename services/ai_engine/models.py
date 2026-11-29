@@ -61,6 +61,7 @@ class ProviderReply:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cached_input_tokens: int | None = None
+    browser_urls: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

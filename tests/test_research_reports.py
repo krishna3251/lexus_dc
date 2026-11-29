@@ -53,7 +53,8 @@ class ResearchProvider:
             raise ProviderError("simulated failure")
         text = self.browser_reply if kwargs.get("web_search") else self.final
         return ProviderReply(AIProvider.GROQ, "test", {"role": "assistant", "content": text}, text,
-                             tool_calls=[] if kwargs.get("web_search") else self.final_tools)
+                             tool_calls=[] if kwargs.get("web_search") else self.final_tools,
+                             browser_urls=["https://docs.python.org/guide"])
 
     def health(self):
         return {}

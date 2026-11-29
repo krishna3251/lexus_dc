@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from uuid import uuid4
 from weakref import WeakValueDictionary
 
 import discord
@@ -53,6 +54,52 @@ class LockdownManager:
             reason=reason, error=error,
         )
 
+    async def _apply(self, journal, guild, channel, fields, reason, scope):
+        current = channel.overwrites_for(guild.default_role)
+        original = {name: getattr(current, name) for name in fields if getattr(current, name) is not False}
+        if not original:
+            return False
+        operation = uuid4().hex
+        key = {"_id": str(channel.id)}
+        entry = await journal.find_one_and_update(
+            key, {"$setOnInsert": {"guild_id": guild.id, "channel_id": channel.id, "operation": operation,
+                                   "original": original, "scope": scope, "state": "pending"}},
+            upsert=True, return_document=ReturnDocument.AFTER)
+        if entry.get("operation") != operation:
+            return False
+        key["operation"] = operation
+        current.update(**dict.fromkeys(original, False))
+        try:
+            await channel.set_permissions(guild.default_role, overwrite=current, reason=reason[:512])
+        except (discord.Forbidden, discord.NotFound):
+            await journal.delete_one(key)
+            raise
+        result = await journal.update_one(key, {"$set": {"state": "applied"}})
+        return bool(result.matched_count)
+
+    async def channel_lock(self, guild, channel, reason, *, release=False):
+        journal = self._journal()
+        if journal is None:
+            return self._result(error="Channel lock history is unavailable.")
+        async with self._guild_lock(guild.id):
+            try:
+                if not release:
+                    if await self._apply(journal, guild, channel, ("send_messages",), reason, "channel"):
+                        return self._result(reason="Channel locked.")
+                    return self._result(error="Channel already locked or recovery pending.")
+                entry = await journal.find_one({"_id": str(channel.id), "guild_id": guild.id, "scope": "channel"})
+                if not entry or entry.get("state") != "applied":
+                    return self._result(error="No confirmed single-channel lock to release. Review the current overwrite.")
+                current = channel.overwrites_for(guild.default_role)
+                if current.send_messages is False:
+                    current.send_messages = entry["original"]["send_messages"]
+                    await channel.set_permissions(guild.default_role, overwrite=None if current.is_empty() else current,
+                                                  reason=reason[:512])
+                await journal.delete_one({"_id": entry["_id"], "operation": entry["operation"]})
+                return self._result(reason="Channel lock released.")
+            except (discord.HTTPException, PyMongoError) as exc:
+                return self._result(error=f"Channel lock operation incomplete ({type(exc).__name__}).")
+
     async def lock_guild(
         self, guild: discord.Guild, reason: str, config: GuildSecurityConfig,
     ) -> ActionResult:
@@ -69,25 +116,8 @@ class LockdownManager:
                 if channel.id in config.protected_channels or channel.id == config.security_log_channel_id:
                     continue
                 try:
-                    current = channel.overwrites_for(everyone)
-                    original = {
-                        name: getattr(current, name)
-                        for name in LOCKED_FIELDS if getattr(current, name) is not False
-                    }
-                    if not original:
-                        continue
-                    key = {"_id": str(channel.id)}
-                    entry = await journal.find_one_and_update(
-                        key,
-                        {"$setOnInsert": {"guild_id": guild.id, "channel_id": channel.id, "original": original}},
-                        upsert=True, return_document=ReturnDocument.AFTER,
-                    )
-                    changes = original.keys() & entry["original"].keys()
-                    if not changes:
-                        continue
-                    current.update(**dict.fromkeys(changes, False))
-                    await channel.set_permissions(everyone, overwrite=current, reason=f"Lexus Lockdown: {reason}")
-                    locked_channels += 1
+                    if await self._apply(journal, guild, channel, LOCKED_FIELDS, reason, "guild"):
+                        locked_channels += 1
                 except (discord.HTTPException, PyMongoError) as exc:
                     logger.warning("Lockdown failed in guild %s channel %s (%s)", guild.id, channel.id, type(exc).__name__)
                     failed += 1
@@ -115,7 +145,10 @@ class LockdownManager:
         everyone = guild.default_role
         async with self._guild_lock(guild.id):
             try:
-                async for entry in journal.find({"guild_id": guild.id}):
+                async for entry in journal.find({"guild_id": guild.id, "scope": {"$ne": "channel"}}):
+                    if entry.get("state", "applied") != "applied":
+                        pending += 1
+                        continue
                     key = {"_id": entry["_id"]}
                     try:
                         channel = await guild.fetch_channel(entry["channel_id"])

@@ -26,6 +26,7 @@ class Incident:
     primary_actor: Optional[int]
     severity: Severity = Severity.LOW
     score: float = 0.0
+    decision_risk: float = 0.0
     confidence: float = 0.5
     state: str = "OPEN"  # OPEN, CONTAINED, RESOLVED, CLOSED
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -52,6 +53,7 @@ class Incident:
             primary_actor=data.get("primary_actor"),
             severity=sev,
             score=data.get("score", 0.0),
+            decision_risk=data.get("decision_risk", 0.0),
             confidence=data.get("confidence", 0.5),
             state=data.get("state", "OPEN"),
             events=data.get("events", []),
@@ -62,7 +64,9 @@ class Incident:
         )
 
     def add_event(self, event: SecurityEvent) -> None:
-        self.events.append(event.to_dict())
+        record = event.to_dict()
+        record["metadata"].pop("content", None)
+        self.events.append(record)
         self.updated_at = time.time()
 
     def add_evidence(self, ev: Evidence) -> None:
@@ -111,7 +115,7 @@ class IncidentManager:
         severity: Severity = Severity.LOW
     ) -> Incident:
         """Create and track a new security incident."""
-        inc_id = f"INC-{uuid.uuid4().hex[:6].upper()}"
+        inc_id = f"INC-{uuid.uuid4().hex.upper()}"
         incident = Incident(
             incident_id=inc_id,
             guild_id=guild_id,

@@ -15,6 +15,7 @@ class SecurityEventType(str, Enum):
     # Member lifecycle
     MEMBER_JOIN = "MEMBER_JOIN"
     MEMBER_LEAVE = "MEMBER_LEAVE"
+    MEMBER_ROLE_UPDATE = "MEMBER_ROLE_UPDATE"
 
     # Channel operations
     CHANNEL_CREATE = "CHANNEL_CREATE"
@@ -93,6 +94,7 @@ class SecurityEventType(str, Enum):
             SecurityEventType.ROLE_UPDATE,
             SecurityEventType.ROLE_DELETE,
             SecurityEventType.MEMBER_BAN,
+            SecurityEventType.MEMBER_ROLE_UPDATE,
             SecurityEventType.MEMBER_KICK,
             SecurityEventType.MEMBER_PRUNE,
             SecurityEventType.BOT_ADD,

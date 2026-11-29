@@ -61,23 +61,42 @@ class ModerationCog(commands.Cog):
     # p_moderate) called self.check_mod_role() which caused AttributeError crashes.
     def check_mod_role(self, member: discord.Member, guild_id) -> bool:
         """Check if a member has the configured mod role for the given guild."""
-        guild_id_str = str(guild_id)
-        if guild_id_str in self.mod_roles:
-            mod_role_id = self.mod_roles[guild_id_str]
-            return discord.utils.get(member.roles, id=mod_role_id) is not None
-        return False
+        role = member.guild.get_role(self.mod_roles.get(str(guild_id), 0))
+        return bool(role and self.safe_mod_role(role) and role in member.roles)
+
+    @staticmethod
+    def safe_mod_role(role):
+        return not role.is_default() and not role.managed and not role.permissions.administrator
 
     async def cog_check(self, ctx):
-        """Check if user has permission to use moderation commands."""
-        if await self.bot.is_owner(ctx.author):
-            return True
-        return self.check_mod_role(ctx.author, ctx.guild.id)
+        if not ctx.guild:
+            return False
+        if ctx.command == self.p_setmodrole:
+            return ctx.author.guild_permissions.administrator or await self.bot.is_owner(ctx.author)
+        return await self.bot.is_owner(ctx.author) or self.check_mod_role(ctx.author, ctx.guild.id)
 
-    async def has_mod_role_or_owner(self, interaction: discord.Interaction):
-        """Check if user has mod role or is the owner for app commands."""
-        if await self.bot.is_owner(interaction.user):
-            return True
-        return self.check_mod_role(interaction.user, interaction.guild_id)
+    async def has_mod_role_or_owner(self, interaction):
+        return bool(interaction.guild and (await self.bot.is_owner(interaction.user)
+                    or self.check_mod_role(interaction.user, interaction.guild_id)))
+
+    async def authorize_submit(self, click, requester_id, target_id, permission, role=None):
+        guild = click.guild
+        actor = click.user
+        target = guild.get_member(target_id) if guild else None
+        allowed = (target and actor.id == requester_id and await self.has_mod_role_or_owner(click)
+                   and target.id not in (actor.id, guild.owner_id, guild.me.id)
+                   and getattr(actor.guild_permissions, permission)
+                   and getattr(guild.me.guild_permissions, permission)
+                   and guild.me.top_role > target.top_role
+                   and (actor.id == guild.owner_id or actor.top_role > target.top_role))
+        if role is not None and allowed:
+            current = guild.get_role(role.id)
+            allowed = (current and self.mod_roles.get(str(guild.id)) == current.id
+                       and self.safe_mod_role(current) and guild.me.top_role > current
+                       and (actor.id == guild.owner_id or actor.top_role > current))
+        if not allowed:
+            await click.response.send_message("Your current permissions or role hierarchy do not allow this action.", ephemeral=True)
+        return bool(allowed)
 
     # ─── Prefix commands ─────────────────────────────────────────────
 
@@ -85,8 +104,12 @@ class ModerationCog(commands.Cog):
     @commands.guild_only()
     async def p_setmodrole(self, ctx, role: discord.Role):
         """Set a role as the moderation role (prefix version)."""
-        if not await self.bot.is_owner(ctx.author) and not self.check_mod_role(ctx.author, ctx.guild.id):
-            await ctx.send("You don't have permission to use this command.")
+        if not (ctx.author.guild_permissions.administrator or await self.bot.is_owner(ctx.author)):
+            await ctx.send("Only a server administrator or bot owner can configure moderation.")
+            return
+        if (not self.safe_mod_role(role) or role >= ctx.guild.me.top_role
+                or (ctx.author.id != ctx.guild.owner_id and role >= ctx.author.top_role)):
+            await ctx.send("Choose a manageable staff role below your highest role.")
             return
 
         guild_id = str(ctx.guild.id)
@@ -142,6 +165,8 @@ class ModerationCog(commands.Cog):
         async def confirm_callback(interaction):
             if interaction.user.id != ctx.author.id:
                 await interaction.response.send_message("You can't use these buttons.", ephemeral=True)
+                return
+            if not await self.authorize_submit(interaction, ctx.author.id, user.id, "manage_roles", mod_role):
                 return
             await user.add_roles(mod_role)
             result_embed = discord.Embed(
@@ -201,6 +226,8 @@ class ModerationCog(commands.Cog):
                 await interaction.response.send_message("You can't use these buttons.", ephemeral=True)
                 return
             try:
+                if not await self.authorize_submit(interaction, ctx.author.id, user.id, "kick_members"):
+                    return
                 await user.kick(reason=f"Kicked by {ctx.author} - {reason}")
                 await interaction.response.edit_message(
                     embed=discord.Embed(title="User Kicked", description=f"{user.mention} has been kicked.\nReason: {reason}", color=discord.Color.green()),
@@ -232,7 +259,7 @@ class ModerationCog(commands.Cog):
 
     @commands.command(name="ban")
     @commands.guild_only()
-    async def p_ban(self, ctx, user: discord.Member, delete_days: Optional[int] = 1, *, reason: str = "No reason provided"):
+    async def p_ban(self, ctx, user: discord.Member, delete_days: int = 0, *, reason: str = "No reason provided"):
         """Ban a user from the server (prefix version)."""
         if not await self.bot.is_owner(ctx.author) and not self.check_mod_role(ctx.author, ctx.guild.id):
             await ctx.send("You don't have permission to use this command.")
@@ -269,6 +296,8 @@ class ModerationCog(commands.Cog):
                 await interaction.response.send_message("You can't use these buttons.", ephemeral=True)
                 return
             try:
+                if not await self.authorize_submit(interaction, ctx.author.id, user.id, "ban_members"):
+                    return
                 await user.ban(reason=f"Banned by {ctx.author} - {reason}", delete_message_days=delete_days)
                 await interaction.response.edit_message(
                     embed=discord.Embed(title="User Banned", description=f"{user.mention} has been banned.\nReason: {reason}", color=discord.Color.green()),
@@ -318,6 +347,9 @@ class ModerationCog(commands.Cog):
             await ctx.send("You can't timeout yourself.")
             return
 
+        if not 1 <= duration <= 40320:
+            await ctx.send("Choose a timeout between 1 and 40,320 minutes.")
+            return
         timeout_duration = discord.utils.utcnow() + datetime.timedelta(minutes=duration)
 
         confirm_button = discord.ui.Button(label="Confirm", style=discord.ButtonStyle.green)
@@ -337,6 +369,8 @@ class ModerationCog(commands.Cog):
                 await interaction.response.send_message("You can't use these buttons.", ephemeral=True)
                 return
             try:
+                if not await self.authorize_submit(interaction, ctx.author.id, user.id, "moderate_members"):
+                    return
                 await user.timeout(timeout_duration, reason=f"Timed out by {ctx.author} - {reason}")
                 await interaction.response.edit_message(
                     embed=discord.Embed(title="User Timed Out", description=f"{user.mention} has been timed out for {duration} minutes.\nReason: {reason}", color=discord.Color.green()),
@@ -408,12 +442,15 @@ class ModerationCog(commands.Cog):
                 await interaction.response.send_message("You can't use these buttons.", ephemeral=True)
                 return
 
+            cog = self
             class KickModal(discord.ui.Modal, title="Kick User"):
                 reason = discord.ui.TextInput(label="Reason", placeholder="Enter reason for kick...", required=False, default="No reason provided")
 
                 async def on_submit(self, interaction):
                     reason_text = self.reason.value or "No reason provided"
                     try:
+                        if not await cog.authorize_submit(interaction, ctx.author.id, user.id, "kick_members"):
+                            return
                         await user.kick(reason=f"Kicked by {ctx.author} - {reason_text}")
                         await interaction.response.send_message(embed=discord.Embed(title="User Kicked", description=f"{user.mention} has been kicked.\nReason: {reason_text}", color=discord.Color.green()))
                     except discord.Forbidden:
@@ -428,17 +465,20 @@ class ModerationCog(commands.Cog):
                 await interaction.response.send_message("You can't use these buttons.", ephemeral=True)
                 return
 
+            cog = self
             class BanModal(discord.ui.Modal, title="Ban User"):
                 reason = discord.ui.TextInput(label="Reason", placeholder="Enter reason for ban...", required=False, default="No reason provided")
-                delete_days = discord.ui.TextInput(label="Delete Message History (days)", placeholder="Enter number of days (0-7)", required=True, default="1")
+                delete_days = discord.ui.TextInput(label="Delete Message History (days)", placeholder="Enter number of days (0-7)", required=True, default="0")
 
                 async def on_submit(self, interaction):
                     reason_text = self.reason.value or "No reason provided"
                     try:
                         d = max(0, min(7, int(self.delete_days.value)))
                     except ValueError:
-                        d = 1
+                        d = 0
                     try:
+                        if not await cog.authorize_submit(interaction, ctx.author.id, user.id, "ban_members"):
+                            return
                         await user.ban(reason=f"Banned by {ctx.author} - {reason_text}", delete_message_days=d)
                         await interaction.response.send_message(embed=discord.Embed(title="User Banned", description=f"{user.mention} has been banned.\nReason: {reason_text}", color=discord.Color.green()))
                     except discord.Forbidden:
@@ -453,6 +493,7 @@ class ModerationCog(commands.Cog):
                 await interaction.response.send_message("You can't use these buttons.", ephemeral=True)
                 return
 
+            cog = self
             class TimeoutModal(discord.ui.Modal, title="Timeout User"):
                 duration = discord.ui.TextInput(label="Duration (minutes)", placeholder="Enter timeout duration in minutes", required=True, default="60")
                 reason = discord.ui.TextInput(label="Reason", placeholder="Enter reason for timeout...", required=False, default="No reason provided")
@@ -462,9 +503,14 @@ class ModerationCog(commands.Cog):
                     try:
                         dur = int(self.duration.value)
                     except ValueError:
-                        dur = 60
+                        dur = 0
+                    if not 1 <= dur <= 40320:
+                        await interaction.response.send_message("Choose a timeout between 1 and 40,320 minutes.", ephemeral=True)
+                        return
                     until = discord.utils.utcnow() + datetime.timedelta(minutes=dur)
                     try:
+                        if not await cog.authorize_submit(interaction, ctx.author.id, user.id, "moderate_members"):
+                            return
                         await user.timeout(until, reason=f"Timed out by {ctx.author} - {reason_text}")
                         await interaction.response.send_message(embed=discord.Embed(title="User Timed Out", description=f"{user.mention} has been timed out for {dur} minutes.\nReason: {reason_text}", color=discord.Color.green()))
                     except discord.Forbidden:
@@ -501,6 +547,8 @@ class ModerationCog(commands.Cog):
             async def do_confirm(i):
                 if i.user.id != ctx.author.id:
                     await i.response.send_message("You can't use these buttons.", ephemeral=True)
+                    return
+                if not await self.authorize_submit(i, ctx.author.id, user.id, "manage_roles", mod_role):
                     return
                 await user.add_roles(mod_role)
                 await i.response.edit_message(embed=discord.Embed(title="Mod Role Assigned", description=f"{user.mention} has been given the mod role.", color=discord.Color.green()), view=None)
@@ -555,6 +603,8 @@ class ModerationCog(commands.Cog):
 
         async def confirm_callback(i):
             try:
+                if not await self.authorize_submit(i, interaction.user.id, user.id, "kick_members"):
+                    return
                 await user.kick(reason=f"Kicked by {i.user} - {reason}")
                 await i.response.edit_message(embed=discord.Embed(title="User Kicked", description=f"{user.mention} kicked.\nReason: {reason}", color=discord.Color.green()), view=None)
             except discord.Forbidden:
@@ -567,11 +617,11 @@ class ModerationCog(commands.Cog):
 
         confirm_button.callback = confirm_callback
         cancel_button.callback  = cancel_callback
-        await interaction.response.send_message(embed=embed, view=view)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
     @app_commands.command(name="ban", description="Ban a user from the server")
     @app_commands.describe(user="The user to ban", reason="Reason for banning", delete_days="Days of message history to delete (0-7)")
-    async def ban(self, interaction: discord.Interaction, user: discord.Member, reason: Optional[str] = "No reason provided", delete_days: Optional[int] = 1):
+    async def ban(self, interaction: discord.Interaction, user: discord.Member, reason: Optional[str] = "No reason provided", delete_days: int = 0):
         if not await self.has_mod_role_or_owner(interaction):
             await interaction.response.send_message("You don't have permission to use this command.", ephemeral=True)
             return
@@ -600,6 +650,8 @@ class ModerationCog(commands.Cog):
 
         async def confirm_callback(i):
             try:
+                if not await self.authorize_submit(i, interaction.user.id, user.id, "ban_members"):
+                    return
                 await user.ban(reason=f"Banned by {i.user} - {reason}", delete_message_days=delete_days)
                 await i.response.edit_message(embed=discord.Embed(title="User Banned", description=f"{user.mention} banned.\nReason: {reason}", color=discord.Color.green()), view=None)
             except discord.Forbidden:
@@ -612,7 +664,7 @@ class ModerationCog(commands.Cog):
 
         confirm_button.callback = confirm_callback
         cancel_button.callback  = cancel_callback
-        await interaction.response.send_message(embed=embed, view=view)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
     @app_commands.command(name="timeout", description="Timeout a user")
     @app_commands.describe(user="The user to timeout", duration="Timeout duration in minutes", reason="Reason for the timeout")
@@ -633,6 +685,9 @@ class ModerationCog(commands.Cog):
             await interaction.response.send_message("You can't timeout yourself.", ephemeral=True)
             return
 
+        if not 1 <= duration <= 40320:
+            await interaction.response.send_message("Choose a timeout between 1 and 40,320 minutes.")
+            return
         timeout_duration = discord.utils.utcnow() + datetime.timedelta(minutes=duration)
 
         confirm_button = discord.ui.Button(label="Confirm", style=discord.ButtonStyle.green)
@@ -645,6 +700,8 @@ class ModerationCog(commands.Cog):
 
         async def confirm_callback(i):
             try:
+                if not await self.authorize_submit(i, interaction.user.id, user.id, "moderate_members"):
+                    return
                 await user.timeout(timeout_duration, reason=f"Timed out by {i.user} - {reason}")
                 await i.response.edit_message(embed=discord.Embed(title="User Timed Out", description=f"{user.mention} timed out for {duration} minutes.\nReason: {reason}", color=discord.Color.green()), view=None)
             except discord.Forbidden:
@@ -657,7 +714,7 @@ class ModerationCog(commands.Cog):
 
         confirm_button.callback = confirm_callback
         cancel_button.callback  = cancel_callback
-        await interaction.response.send_message(embed=embed, view=view)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
     @app_commands.command(name="moderate", description="Open moderation panel for a user")
     @app_commands.describe(user="The user to moderate")
@@ -692,11 +749,14 @@ class ModerationCog(commands.Cog):
             view.add_item(mod_button)
 
         async def kick_callback(i):
+            cog = self
             class KickModal(discord.ui.Modal, title="Kick User"):
                 reason = discord.ui.TextInput(label="Reason", placeholder="Enter reason for kick...", required=False, default="No reason provided")
                 async def on_submit(self, i):
                     r = self.reason.value or "No reason provided"
                     try:
+                        if not await cog.authorize_submit(i, interaction.user.id, user.id, "kick_members"):
+                            return
                         await user.kick(reason=f"Kicked by {i.user} - {r}")
                         await i.response.send_message(embed=discord.Embed(title="User Kicked", description=f"{user.mention} kicked.\nReason: {r}", color=discord.Color.green()))
                     except Exception as e:
@@ -704,16 +764,19 @@ class ModerationCog(commands.Cog):
             await i.response.send_modal(KickModal())
 
         async def ban_callback(i):
+            cog = self
             class BanModal(discord.ui.Modal, title="Ban User"):
                 reason = discord.ui.TextInput(label="Reason", required=False, default="No reason provided")
-                delete_days = discord.ui.TextInput(label="Delete Message History (days)", required=True, default="1")
+                delete_days = discord.ui.TextInput(label="Delete Message History (days)", required=True, default="0")
                 async def on_submit(self, i):
                     r = self.reason.value or "No reason provided"
                     try:
                         d = max(0, min(7, int(self.delete_days.value)))
                     except ValueError:
-                        d = 1
+                        d = 0
                     try:
+                        if not await cog.authorize_submit(i, interaction.user.id, user.id, "ban_members"):
+                            return
                         await user.ban(reason=f"Banned by {i.user} - {r}", delete_message_days=d)
                         await i.response.send_message(embed=discord.Embed(title="User Banned", description=f"{user.mention} banned.\nReason: {r}", color=discord.Color.green()))
                     except Exception as e:
@@ -721,6 +784,7 @@ class ModerationCog(commands.Cog):
             await i.response.send_modal(BanModal())
 
         async def timeout_callback(i):
+            cog = self
             class TimeoutModal(discord.ui.Modal, title="Timeout User"):
                 duration = discord.ui.TextInput(label="Duration (minutes)", required=True, default="60")
                 reason = discord.ui.TextInput(label="Reason", required=False, default="No reason provided")
@@ -729,9 +793,14 @@ class ModerationCog(commands.Cog):
                     try:
                         dur = int(self.duration.value)
                     except ValueError:
-                        dur = 60
+                        dur = 0
+                    if not 1 <= dur <= 40320:
+                        await i.response.send_message("Choose a timeout between 1 and 40,320 minutes.", ephemeral=True)
+                        return
                     until = discord.utils.utcnow() + datetime.timedelta(minutes=dur)
                     try:
+                        if not await cog.authorize_submit(i, interaction.user.id, user.id, "moderate_members"):
+                            return
                         await user.timeout(until, reason=f"Timed out by {i.user} - {r}")
                         await i.response.send_message(embed=discord.Embed(title="User Timed Out", description=f"{user.mention} timed out for {dur} minutes.\nReason: {r}", color=discord.Color.green()))
                     except Exception as e:
@@ -740,7 +809,7 @@ class ModerationCog(commands.Cog):
 
         async def mod_callback(i):
             if guild_id not in self.mod_roles:
-                await i.response.send_message("No mod role set. Use /setmodrole first.", ephemeral=True)
+                await i.response.send_message("No mod role set. Use the setmodrole prefix command first.", ephemeral=True)
                 return
             mod_role = interaction.guild.get_role(self.mod_roles[guild_id])
             if not mod_role:
@@ -755,6 +824,8 @@ class ModerationCog(commands.Cog):
             confirm_view.add_item(cb)
             confirm_view.add_item(xb)
             async def do_confirm(ci):
+                if not await self.authorize_submit(ci, interaction.user.id, user.id, "manage_roles", mod_role):
+                    return
                 await user.add_roles(mod_role)
                 await ci.response.edit_message(embed=discord.Embed(title="Mod Role Assigned", description=f"{user.mention} given the mod role.", color=discord.Color.green()), view=None)
             async def do_cancel(ci):

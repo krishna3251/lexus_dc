@@ -210,7 +210,7 @@ class AIEngine:
         self,
         request: AIRequest,
         context: ToolContext,
-        *, progress=None,
+        *, progress=None, attachments=(),
     ) -> AIResult:
         """Bounded Brain entry point, independent of essential Discord commands."""
         started = self.telemetry.start()
@@ -223,6 +223,12 @@ class AIEngine:
                 is_research = self.router.route(request.prompt).intent is AIIntent.SEARCH
                 timeout = self.config.research_timeout if is_research else self.config.request_timeout
                 async with asyncio.timeout(timeout):
+                    if attachments:
+                        from services.image_inputs import read_images
+                        try:
+                            request.images = await read_images(attachments)
+                        except ValueError as exc:
+                            return AIResult(False, str(exc), error="invalid_attachment")
                     return await self._ask_admitted(request, context, progress=progress)
         except BrainBusy:
             result = AIResult(False, "I'm handling another request. Try again shortly.", error="busy")
@@ -344,8 +350,8 @@ class AIEngine:
             self.conversations.append((request.user_id, request.guild_id, request.channel_id), request.prompt, result.text)
             if preferences["history_enabled"]:
                 request_id = f"{request.user_id}:{started:.6f}"
-                for role, content in (("user", request.prompt), ("assistant", result.text)):
-                    await self.memory.add_turn(request.user_id, request.guild_id, request.channel_id, role, content, request_id)
+                await self.memory.add_turns(request.user_id, request.guild_id, request.channel_id,
+                                            [("user", request.prompt), ("assistant", result.text)], request_id)
         return result
 
     async def _ask_locked(

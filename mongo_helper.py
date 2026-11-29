@@ -2,19 +2,20 @@
 Centralized MongoDB helper for Lexus bot.
 
 Requires MONGO_URI in .env (free M0 Atlas cluster is fine).
-Uses motor for async operations with discord.py.
+Uses PyMongo Async for async operations with discord.py.
 """
 
 import os
 import logging
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
+from pymongo.errors import PyMongoError
 from core.environment import load_environment
 
 load_environment()
 
 logger = logging.getLogger(__name__)
 
-_client: AsyncIOMotorClient = None
+_client: AsyncMongoClient = None
 _db = None
 
 
@@ -35,16 +36,24 @@ async def connect():
         )
         return None
     try:
-        _client = AsyncIOMotorClient(mongo_uri, serverSelectionTimeoutMS=5000)
+        _client = AsyncMongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
         # Verify connection
         await _client.admin.command("ping")
         _db = _client[db_name]
+        try:
+            for name in ("security_incidents", "security_events", "security_actions"):
+                await _db[name].create_index("expires_at", expireAfterSeconds=0)
+            await _db.security_incidents.create_index([("guild_id", 1), ("updated_at", -1)])
+            await _db.security_baseline_versions.create_index([("guild_id", 1), ("timestamp", -1)])
+            await _db.security_digest_deliveries.create_index("created_at", expireAfterSeconds=90 * 86400)
+        except PyMongoError as exc:
+            logger.warning("Security indexes unavailable (%s)", type(exc).__name__)
         logger.info(f"✅ Connected to MongoDB database: {db_name}")
         return _db
     except Exception as e:
         logger.error("❌ MongoDB connection failed (%s). Check the configured URI, network access and credentials.", type(e).__name__)
         if _client is not None:
-            _client.close()
+            await _client.close()
         _client = None
         _db = None
         return None
@@ -54,7 +63,7 @@ async def disconnect():
     """Gracefully close MongoDB connection."""
     global _client, _db
     if _client is not None:
-        _client.close()
+        await _client.close()
         _client = None
         _db = None
         logger.info("MongoDB connection closed.")
@@ -87,7 +96,7 @@ async def update_guild_config(guild_id: int, update: dict):
     """Upsert a guild config field."""
     col = get_collection("guild_config")
     if col is None:
-        return
+        raise PyMongoError("Guild settings storage is unavailable")
     await col.update_one(
         {"guild_id": guild_id},
         {"$set": update},
