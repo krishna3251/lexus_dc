@@ -94,3 +94,45 @@ class AuditRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await cog.authorize_submit(interaction, 3, 2, "kick_members"))
         actor.guild_permissions.kick_members = False
         self.assertFalse(await cog.authorize_submit(interaction, 1, 2, "kick_members"))
+
+    async def test_release_after_interrupted_apply_uses_original_record_after_restart(self):
+        ordinary = SimpleNamespace(id=51, managed=False, is_default=lambda: False)
+        quarantine = SimpleNamespace(id=52, managed=False, is_default=lambda: False)
+        member = SimpleNamespace(id=17, roles=[ordinary], add_roles=AsyncMock(), remove_roles=AsyncMock())
+        member.edit = AsyncMock(return_value=SimpleNamespace(roles=[quarantine]))
+        guild = SimpleNamespace(id=42, channels=[], me=object(), get_role={51: ordinary, 52: quarantine}.get)
+        config = GuildSecurityConfig(42, quarantine_role_id=52)
+        database = MagicMock()
+        records = {}
+
+        async def begin(guild_id, member_id, data):
+            self.assertEqual(member.edit.await_count, 0)
+            records.update(data, _id="42:17", state="pending")
+            return True
+
+        async def transition(record, state):
+            if state == "applied":
+                raise ConnectionError("simulated acknowledgement loss")
+            self.assertEqual(record["state"], records["state"])
+            records["state"] = state
+            return True
+
+        async def read(*_):
+            return dict(records) or None
+
+        database.begin_quarantine = AsyncMock(side_effect=begin)
+        database.mark_quarantine = AsyncMock(side_effect=transition)
+        database.get_quarantine = AsyncMock(side_effect=read)
+        with patch("security.quarantine.security_db", database), \
+             patch("security.quarantine.can_bot_act_on_member", return_value=(True, "")), \
+             patch.object(QuarantineManager, "valid_role", return_value=True):
+            result = await QuarantineManager().quarantine_member(guild, member, "test", config)
+            self.assertFalse(result.success)
+            self.assertEqual(records["state"], "pending")
+            self.assertEqual(records["previous_roles"], [51])
+            member.roles = [quarantine]
+            result = await QuarantineManager().release_member(guild, member, GuildSecurityConfig(42))
+            self.assertTrue(result.success)
+            member.add_roles.assert_awaited_once_with(ordinary, reason="Lexus quarantine release")
+            member.remove_roles.assert_awaited_once_with(quarantine, reason="Lexus quarantine release")
+            self.assertEqual(records["state"], "released")

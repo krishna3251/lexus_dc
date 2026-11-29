@@ -151,46 +151,37 @@ class PerspectiveCog(commands.Cog, name="Perspective"):
         user = message.author
         guild = message.guild
 
-        # Hierarchy check
-        if user.top_role >= guild.me.top_role or user.id == guild.owner_id:
-            logger.warning(f"Cannot punish {user} — role hierarchy prevents action.")
-            return
-
-        action = "WARNING"
-        try:
-            if warnings >= 30:
-                await user.ban(reason="30 warnings reached", delete_message_seconds=0)
-                action = "BANNED"
-            elif warnings >= 20:
-                await user.kick(reason="20 warnings reached")
-                action = "KICKED"
-            elif warnings >= 10:
-                await user.timeout(datetime.timedelta(minutes=10))
-                action = "10m TIMEOUT"
-            elif warnings >= 5:
-                await user.timeout(datetime.timedelta(minutes=1))
-                action = "1m TIMEOUT"
-        except discord.Forbidden:
-            logger.warning(f"discord.Forbidden when trying to {action} {user} in {guild.name}")
-            return
-        except Exception as e:
-            logger.error(f"Punishment error for {user}: {e}")
-            return
-
-        # Log the warning to MongoDB
+        action = ("ban" if warnings >= 30 else "kick" if warnings >= 20 else
+                  "timeout_10m" if warnings >= 10 else "timeout_1m" if warnings >= 5 else "warning")
         col = mongo_helper.get_collection("perspective_warnings")
-        if col is not None:
-            await col.insert_one(
-                {
-                    "guild_id": message.guild.id,
-                    "user_id": user.id,
-                    "moderator_id": self.bot.user.id,
-                    "reason": "Toxic message",
-                    "toxicity_score": score,
-                    "timestamp": datetime.datetime.now().isoformat(),
-                    "action_taken": action,
-                }
-            )
+        if col is None:
+            return
+        key = {"_id": message.id}
+        receipt = await col.update_one(key, {"$setOnInsert": {
+            "guild_id": guild.id, "user_id": user.id, "moderator_id": self.bot.user.id,
+            "reason": "Toxic message", "toxicity_score": score, "proposed_action": action,
+            "timestamp": discord.utils.utcnow().isoformat(), "outcome": "pending"}}, upsert=True)
+        if receipt.upserted_id is None:
+            return
+        outcome = "recorded"
+        try:
+            if action != "warning":
+                if user.top_role >= guild.me.top_role or user.id == guild.owner_id:
+                    outcome = "blocked"
+                elif action == "ban":
+                    await user.ban(reason="30 warnings reached", delete_message_seconds=0)
+                    outcome = "applied"
+                elif action == "kick":
+                    await user.kick(reason="20 warnings reached")
+                    outcome = "applied"
+                else:
+                    await user.timeout(datetime.timedelta(minutes=10 if action == "timeout_10m" else 1))
+                    outcome = "applied"
+        except discord.Forbidden:
+            outcome = "blocked"
+        except discord.HTTPException:
+            outcome = "unknown"
+        await col.update_one(key, {"$set": {"outcome": outcome, "action_taken": action if outcome == "applied" else None}})
 
     # -------------------- LISTENER --------------------
 

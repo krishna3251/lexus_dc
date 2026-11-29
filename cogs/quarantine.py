@@ -8,12 +8,14 @@ import logging
 import time
 from typing import Optional, List, Dict, Any
 import random
+import mongo_helper
+from services.cache import TTLCache
 
 class Quarantine(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         # Enhanced in-memory config with additional safety features
-        self.config: Dict[int, Dict[str, Any]] = {}
+        self.config = TTLCache(max_size=1000, default_ttl=60)
         self.quarantine_cooldowns: Dict[tuple, float] = {}  # (guild_id, user_id) -> timestamp
         self.setup_logging()
         
@@ -49,17 +51,26 @@ class Quarantine(commands.Cog):
         """Setup logging for better error tracking"""
         self.logger = logging.getLogger(f'{__name__}.{self.__class__.__name__}')
         
-    def get_guild_config(self, guild_id: int) -> Dict[str, Any]:
-        """Get or create guild configuration with enhanced structure"""
-        return self.config.setdefault(guild_id, {
-            "role": None, 
-            "channels": [], 
-            "enabled": True,
-            "auto_delete": True,
-            "cooldown": 5,  # seconds
-            "max_warnings": 3,
-            "warning_count": {}  # user_id -> count
-        })
+    async def get_guild_config(self, guild_id):
+        current = self.config.get(guild_id)
+        if current is not None:
+            return current
+        defaults = {"role": None, "channels": [], "enabled": True, "auto_delete": True,
+                    "cooldown": 5, "max_warnings": 3, "warning_count": {}}
+        col = mongo_helper.get_collection("channel_quarantine")
+        if col is None:
+            return {**defaults, "enabled": False}
+        doc = await col.find_one({"_id": guild_id})
+        current = {**defaults, **(doc or {})}
+        self.config.set(guild_id, current)
+        return current
+
+    async def save_settings(self, guild_id, update):
+        col = mongo_helper.get_collection("channel_quarantine")
+        if col is None:
+            raise RuntimeError("Quarantine settings unavailable")
+        await col.update_one({"_id": guild_id}, update, upsert=True)
+        self.config.delete(guild_id)
 
     def get_random_response(self, category: str, **kwargs) -> str:
         """Get a random sarcastic response from the specified category"""
@@ -89,11 +100,11 @@ class Quarantine(commands.Cog):
                 
         return len(missing_perms) == 0, missing_perms
 
-    def is_on_cooldown(self, guild_id: int, user_id: int) -> bool:
+    def is_on_cooldown(self, guild_id: int, user_id: int, cooldown: int) -> bool:
         """Check if user is on quarantine cooldown"""
         key = (guild_id, user_id)
         if key in self.quarantine_cooldowns:
-            return time.time() - self.quarantine_cooldowns[key] < self.get_guild_config(guild_id)["cooldown"]
+            return time.time() - self.quarantine_cooldowns[key] < cooldown
         return False
 
     def set_cooldown(self, guild_id: int, user_id: int):
@@ -135,9 +146,9 @@ class Quarantine(commands.Cog):
                 )
                 return
 
-            guild_cfg = self.get_guild_config(interaction.guild.id)
+            guild_cfg = await self.get_guild_config(interaction.guild.id)
             old_role = interaction.guild.get_role(guild_cfg["role"]) if guild_cfg["role"] else None
-            guild_cfg["role"] = role.id
+            await self.save_settings(interaction.guild_id, {"$set": {"role": role.id}})
             
             response = f"✅ Quarantine role updated to {role.mention}! "
             if old_role:
@@ -166,7 +177,7 @@ class Quarantine(commands.Cog):
                 )
                 return
 
-            guild_cfg = self.get_guild_config(interaction.guild.id)
+            guild_cfg = await self.get_guild_config(interaction.guild.id)
             
             if channel.id in guild_cfg["channels"]:
                 await interaction.response.send_message(
@@ -186,7 +197,7 @@ class Quarantine(commands.Cog):
                 )
                 return
 
-            guild_cfg["channels"].append(channel.id)
+            await self.save_settings(interaction.guild_id, {"$addToSet": {"channels": channel.id}})
             await interaction.response.send_message(
                 f"✅ Added {channel.mention} as a quarantine trigger! "
                 f"Another trap has been set! 🪤", 
@@ -213,10 +224,10 @@ class Quarantine(commands.Cog):
                 )
                 return
 
-            guild_cfg = self.get_guild_config(interaction.guild.id)
+            guild_cfg = await self.get_guild_config(interaction.guild.id)
             
             if channel.id in guild_cfg["channels"]:
-                guild_cfg["channels"].remove(channel.id)
+                await self.save_settings(interaction.guild_id, {"$pull": {"channels": channel.id}})
                 await interaction.response.send_message(
                     f"✅ Removed {channel.mention} from quarantine triggers! "
                     f"One less trap in the maze! 🌀", 
@@ -257,11 +268,11 @@ class Quarantine(commands.Cog):
                 )
                 return
 
-            guild_cfg = self.get_guild_config(interaction.guild.id)
+            updates = {}
             changes = []
 
             if auto_delete is not None:
-                guild_cfg["auto_delete"] = auto_delete
+                updates["auto_delete"] = auto_delete
                 changes.append(f"Auto-delete: {auto_delete}")
 
             if cooldown is not None:
@@ -272,11 +283,11 @@ class Quarantine(commands.Cog):
                         ephemeral=True
                     )
                     return
-                guild_cfg["cooldown"] = cooldown
+                updates["cooldown"] = cooldown
                 changes.append(f"Cooldown: {cooldown}s")
 
             if enabled is not None:
-                guild_cfg["enabled"] = enabled
+                updates["enabled"] = enabled
                 changes.append(f"System: {'Enabled' if enabled else 'Disabled'}")
 
             if not changes:
@@ -286,6 +297,7 @@ class Quarantine(commands.Cog):
                 )
                 return
 
+            await self.save_settings(interaction.guild_id, {"$set": updates})
             await interaction.response.send_message(
                 f"✅ Configuration updated!\n**Changes:** {', '.join(changes)}\n"
                 f"The quarantine machine has been fine-tuned! 🔧", 
@@ -303,7 +315,7 @@ class Quarantine(commands.Cog):
     async def quarantineinfo(self, interaction: discord.Interaction):
         """Display comprehensive quarantine information"""
         try:
-            guild_cfg = self.get_guild_config(interaction.guild.id)
+            guild_cfg = await self.get_guild_config(interaction.guild.id)
             role = interaction.guild.get_role(guild_cfg["role"]) if guild_cfg["role"] else None
             channels = [interaction.guild.get_channel(c) for c in guild_cfg["channels"] if interaction.guild.get_channel(c)]
             
@@ -359,7 +371,7 @@ class Quarantine(commands.Cog):
                 )
                 return
 
-            guild_cfg = self.get_guild_config(interaction.guild.id)
+            guild_cfg = await self.get_guild_config(interaction.guild.id)
             if interaction.user.id != interaction.guild.owner_id and interaction.user.top_role <= user.top_role:
                 await interaction.response.send_message("Your role must be above this member.", ephemeral=True)
                 return
@@ -411,7 +423,7 @@ class Quarantine(commands.Cog):
             return
             
         try:
-            guild_cfg = self.get_guild_config(message.guild.id)
+            guild_cfg = await self.get_guild_config(message.guild.id)
             
             # Check if system is enabled
             if not guild_cfg.get("enabled", True):
@@ -445,7 +457,7 @@ class Quarantine(commands.Cog):
                 return
 
             # Check cooldown
-            if self.is_on_cooldown(message.guild.id, message.author.id):
+            if self.is_on_cooldown(message.guild.id, message.author.id, guild_cfg["cooldown"]):
                 return
 
             # Permission checks

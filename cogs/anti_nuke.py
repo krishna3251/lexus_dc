@@ -62,16 +62,12 @@ class AntiNukeCog(commands.Cog):
             self.guild_whitelists[guild_id] = {"roles": [], "users": []}
             self.guild_thresholds[guild_id] = {"max_actions": 3, "time_window": 10}
 
-    async def _save_guild_antinuke(self, guild_id: int):
-        """Persist antinuke config to MongoDB."""
-        wl = self.guild_whitelists.get(guild_id, {"roles": [], "users": []})
-        th = self.guild_thresholds.get(guild_id, {"max_actions": 3, "time_window": 10})
-        await mongo_helper.update_antinuke(guild_id, {
-            "whitelisted_roles": wl["roles"],
-            "whitelisted_users": wl["users"],
-            "max_actions": th["max_actions"],
-            "time_window": th["time_window"],
-        })
+    async def _update_settings(self, guild_id, update):
+        col = mongo_helper.get_collection("antinuke")
+        if col is None:
+            raise RuntimeError("Anti-nuke settings storage is unavailable")
+        await col.update_one({"guild_id": guild_id}, update, upsert=True)
+        await self._load_guild_antinuke(guild_id)
 
     def _get_thresholds(self, guild_id: int):
         th = self.guild_thresholds.get(guild_id, {})
@@ -148,9 +144,12 @@ class AntiNukeCog(commands.Cog):
     async def on_guild_channel_delete(self, channel):
         """Someone's deleting channels? Delegated to Lexus V3 Security Engine if active."""
         from core.config import config
-        if config.security_enabled:
+        if config.security_enabled or not config.is_enforce_mode():
             return
 
+        if mongo_helper.get_db() is None:
+            return
+        await self._load_guild_antinuke(channel.guild.id)
         async for entry in channel.guild.audit_logs(action=discord.AuditLogAction.channel_delete, limit=1):
             if entry.target.id == channel.id:
                 member = entry.user
@@ -164,9 +163,12 @@ class AntiNukeCog(commands.Cog):
     async def on_member_ban(self, guild, user):
         """Mass banning? Delegated to Lexus V3 Security Engine if active."""
         from core.config import config
-        if config.security_enabled:
+        if config.security_enabled or not config.is_enforce_mode():
             return
 
+        if mongo_helper.get_db() is None:
+            return
+        await self._load_guild_antinuke(guild.id)
         async for entry in guild.audit_logs(action=discord.AuditLogAction.ban, limit=1):
             if entry.target.id == user.id:
                 member = entry.user
@@ -180,9 +182,12 @@ class AntiNukeCog(commands.Cog):
     async def on_guild_role_delete(self, role):
         """Deleting roles? Delegated to Lexus V3 Security Engine if active."""
         from core.config import config
-        if config.security_enabled:
+        if config.security_enabled or not config.is_enforce_mode():
             return
 
+        if mongo_helper.get_db() is None:
+            return
+        await self._load_guild_antinuke(role.guild.id)
         async for entry in role.guild.audit_logs(action=discord.AuditLogAction.role_delete, limit=1):
             if entry.target.id == role.id:
                 member = entry.user
@@ -199,13 +204,8 @@ class AntiNukeCog(commands.Cog):
             await interaction.response.send_message("Nice try, but you need admin perms for this.", ephemeral=True)
             return
         
-        wl = self.guild_whitelists.setdefault(interaction.guild_id, {"roles": [], "users": []})
-        if role.id not in wl["roles"]:
-            wl["roles"].append(role.id)
-            await self._save_guild_antinuke(interaction.guild_id)
-            await interaction.response.send_message(f"✅ {role.name} is now whitelisted. They can wreck stuff in peace.")
-        else:
-            await interaction.response.send_message(f"🤷 {role.name} is already whitelisted, genius.")
+        await self._update_settings(interaction.guild_id, {"$addToSet": {"whitelisted_roles": role.id}})
+        await interaction.response.send_message("Whitelist saved.", ephemeral=True)
 
     @discord.app_commands.command(name="whitelist_user", description="Add a user to the whitelist")
     @discord.app_commands.describe(user="The user to whitelist")
@@ -214,13 +214,8 @@ class AntiNukeCog(commands.Cog):
             await interaction.response.send_message("Administrator privileges required. Sorry, not sorry.", ephemeral=True)
             return
         
-        wl = self.guild_whitelists.setdefault(interaction.guild_id, {"roles": [], "users": []})
-        if user.id not in wl["users"]:
-            wl["users"].append(user.id)
-            await self._save_guild_antinuke(interaction.guild_id)
-            await interaction.response.send_message(f"✅ {user.mention} is now whitelisted. Try not to abuse it.")
-        else:
-            await interaction.response.send_message(f"🤷 {user.mention} is already whitelisted. Pay attention.")
+        await self._update_settings(interaction.guild_id, {"$addToSet": {"whitelisted_users": user.id}})
+        await interaction.response.send_message("Whitelist saved.", ephemeral=True)
 
     @discord.app_commands.command(name="remove_whitelist_role", description="Remove a role from whitelist")
     @discord.app_commands.describe(role="The role to remove from whitelist")
@@ -229,13 +224,8 @@ class AntiNukeCog(commands.Cog):
             await interaction.response.send_message("Admin only, buddy. Nice try though.", ephemeral=True)
             return
         
-        wl = self.guild_whitelists.get(interaction.guild_id, {"roles": [], "users": []})
-        if role.id in wl["roles"]:
-            wl["roles"].remove(role.id)
-            await self._save_guild_antinuke(interaction.guild_id)
-            await interaction.response.send_message(f"❌ {role.name} removed from whitelist. They're on thin ice now.")
-        else:
-            await interaction.response.send_message(f"🤷 {role.name} wasn't whitelisted anyway. Reading comprehension much?")
+        await self._update_settings(interaction.guild_id, {"$pull": {"whitelisted_roles": role.id}})
+        await interaction.response.send_message("Whitelist saved.", ephemeral=True)
 
     @discord.app_commands.command(name="remove_whitelist_user", description="Remove a user from whitelist")
     @discord.app_commands.describe(user="The user to remove from whitelist")
@@ -244,13 +234,8 @@ class AntiNukeCog(commands.Cog):
             await interaction.response.send_message("Administrator privileges required. Shocking, I know.", ephemeral=True)
             return
         
-        wl = self.guild_whitelists.get(interaction.guild_id, {"roles": [], "users": []})
-        if user.id in wl["users"]:
-            wl["users"].remove(user.id)
-            await self._save_guild_antinuke(interaction.guild_id)
-            await interaction.response.send_message(f"❌ {user.mention} removed from whitelist. Hope they behave.")
-        else:
-            await interaction.response.send_message(f"🤷 {user.mention} wasn't whitelisted. Check your facts.")
+        await self._update_settings(interaction.guild_id, {"$pull": {"whitelisted_users": user.id}})
+        await interaction.response.send_message("Whitelist saved.", ephemeral=True)
 
     @discord.app_commands.command(name="set_threshold", description="Change detection thresholds")
     @discord.app_commands.describe(
@@ -270,11 +255,8 @@ class AntiNukeCog(commands.Cog):
             await interaction.response.send_message("Time window must be between 5-60 seconds. Be reasonable.", ephemeral=True)
             return
         
-        self.guild_thresholds.setdefault(interaction.guild_id, {})
-        self.guild_thresholds[interaction.guild_id]["max_actions"] = max_actions
-        self.guild_thresholds[interaction.guild_id]["time_window"] = time_window
-        await self._save_guild_antinuke(interaction.guild_id)
-        
+        await self._update_settings(interaction.guild_id, {"$set": {"max_actions": max_actions, "time_window": time_window}})
+
         await interaction.response.send_message(
             f"✅ Thresholds updated: {max_actions} actions in {time_window} seconds. "
             f"{'Strict mode engaged!' if max_actions <= 2 else 'Reasonable settings.'}"

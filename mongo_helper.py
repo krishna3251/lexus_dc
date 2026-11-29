@@ -96,7 +96,7 @@ async def update_guild_config(guild_id: int, update: dict):
     """Upsert a guild config field."""
     col = get_collection("guild_config")
     if col is None:
-        return
+        raise PyMongoError("Guild settings storage is unavailable")
     await col.update_one(
         {"guild_id": guild_id},
         {"$set": update},
