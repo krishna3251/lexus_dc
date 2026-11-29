@@ -54,7 +54,7 @@ class InviteCog(commands.Cog):
         # Add more detailed feature sections
         embed.add_field(
             name="🛡️ Moderation & Administration",
-            value="• Advanced auto-moderation\n• Custom warning system\n• Server analytics\n• Role management",
+            value="The invite includes Manage Messages. Enable Moderate Members for timeouts, Manage Roles for quarantine, and View Audit Log for attribution. Kick and Ban Members are separate permissions.",
             inline=True
         )
         

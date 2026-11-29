@@ -687,7 +687,9 @@ class SecurityCog(commands.Cog, name="Security"):
             granted = [role for role in getattr(entry.after, "roles", []) if role.id not in before]
             permissions = 0
             for role in granted:
-                permissions |= role.permissions.value
+                known_role = guild.get_role(role.id)
+                if known_role is not None:
+                    permissions |= known_role.permissions.value
             context["after_permissions"] = permissions
         event.metadata["audit"] = {"audit_id": entry.id, "attribution": "audit_log"}
         await security_engine.process_event(event, guild=guild, member=guild.get_member(entry.user_id),

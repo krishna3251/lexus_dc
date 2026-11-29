@@ -28,7 +28,8 @@ class QuarantineManager:
     @staticmethod
     def valid_role(guild, role):
         return (role is not None and not role.is_default() and not role.managed
-                and role.permissions.value == 0 and role < guild.me.top_role)
+                and role.permissions.value == 0 and role < guild.me.top_role
+                and all(ch.overwrites_for(role).pair()[0].value == 0 for ch in guild.channels))
 
     async def setup_quarantine_role(self, guild: discord.Guild) -> Optional[discord.Role]:
         """Ensure a dedicated, isolated Quarantine role exists in the guild."""

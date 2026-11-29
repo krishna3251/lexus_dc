@@ -35,11 +35,11 @@ class LoggingCog(commands.Cog, name="Logging"):
 
     async def _send_log(self, guild: discord.Guild, embed: discord.Embed):
         ch = await self._get_log_channel(guild)
-        if ch:
+        if ch and not ch.permissions_for(guild.default_role).view_channel:
             try:
                 await ch.send(embed=embed)
-            except discord.Forbidden:
-                pass
+            except discord.HTTPException as exc:
+                logger.warning("Guild event log delivery failed (%s)", type(exc).__name__)
 
     # ── Setup command ──────────────────────────────────────────────
 
@@ -47,6 +47,9 @@ class LoggingCog(commands.Cog, name="Logging"):
     @app_commands.describe(channel="Channel to post logs in")
     @app_commands.default_permissions(manage_guild=True)
     async def set_log_channel(self, interaction: discord.Interaction, channel: discord.TextChannel):
+        if channel.permissions_for(interaction.guild.default_role).view_channel:
+            await interaction.response.send_message("Choose a restricted staff channel.", ephemeral=True)
+            return
         await mongo_helper.update_guild_config(interaction.guild_id, {"log_channel": channel.id})
         self._log_channels[interaction.guild_id] = channel.id
         await interaction.response.send_message(f"✅ Log channel set to {channel.mention}", ephemeral=True)
@@ -65,8 +68,7 @@ class LoggingCog(commands.Cog, name="Logging"):
         )
         embed.add_field(name="Author", value=message.author.mention, inline=True)
         embed.add_field(name="Channel", value=message.channel.mention, inline=True)
-        content = message.content[:1024] if message.content else "*No text content*"
-        embed.add_field(name="Content", value=content, inline=False)
+        embed.add_field(name="Message ID", value=str(message.id), inline=True)
         embed.set_footer(text=f"User ID: {message.author.id}")
         await self._send_log(message.guild, embed)
 
@@ -82,10 +84,29 @@ class LoggingCog(commands.Cog, name="Logging"):
         )
         embed.add_field(name="Author", value=before.author.mention, inline=True)
         embed.add_field(name="Channel", value=before.channel.mention, inline=True)
-        embed.add_field(name="Before", value=before.content[:1024] or "*empty*", inline=False)
-        embed.add_field(name="After", value=after.content[:1024] or "*empty*", inline=False)
         embed.set_footer(text=f"Message ID: {before.id}")
         await self._send_log(before.guild, embed)
+
+    async def _raw_log(self, payload, title, detail):
+        guild = self.bot.get_guild(payload.guild_id) if payload.guild_id else None
+        if guild is not None:
+            embed = discord.Embed(title=title, description=detail, timestamp=discord.utils.utcnow())
+            embed.add_field(name="Channel", value=f"<#{payload.channel_id}>")
+            await self._send_log(guild, embed)
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload):
+        if payload.cached_message is None:
+            await self._raw_log(payload, "Uncached message deleted", f"Message ID {payload.message_id}")
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload):
+        if payload.cached_message is None and "content" in payload.data:
+            await self._raw_log(payload, "Uncached message edited", f"Message ID {payload.message_id}")
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload):
+        await self._raw_log(payload, "Bulk message deletion", f"{len(payload.message_ids)} messages")
 
     # ── Member events ──────────────────────────────────────────────
 
@@ -161,9 +182,9 @@ class LoggingCog(commands.Cog, name="Logging"):
             timestamp=discord.utils.utcnow(),
         )
         if added:
-            embed.add_field(name="Added", value=", ".join(r.mention for r in added), inline=False)
+            embed.add_field(name="Added", value=", ".join(r.mention for r in added)[:1024], inline=False)
         if removed:
-            embed.add_field(name="Removed", value=", ".join(r.mention for r in removed), inline=False)
+            embed.add_field(name="Removed", value=", ".join(r.mention for r in removed)[:1024], inline=False)
         embed.set_footer(text=f"ID: {after.id}")
         await self._send_log(after.guild, embed)
 

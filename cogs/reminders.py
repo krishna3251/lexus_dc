@@ -9,6 +9,7 @@ from discord import app_commands
 import time
 import logging
 from uuid import uuid4
+from bson import ObjectId
 
 from pymongo.errors import PyMongoError
 import mongo_helper
@@ -53,7 +54,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
             await interaction.response.send_message("❌ Database unavailable.", ephemeral=True)
             return
 
-        await col.insert_one({
+        saved = await col.insert_one({
             "user_id": interaction.user.id,
             "channel_id": interaction.channel_id,
             "guild_id": interaction.guild_id,
@@ -65,7 +66,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
 
         fire_ts = int(fire_at)
         await interaction.response.send_message(
-            f"⏰ Reminder set for <t:{fire_ts}:R>.", ephemeral=True,
+            f"⏰ Reminder set for <t:{fire_ts}:R>. ID: `{saved.inserted_id}`.", ephemeral=True,
         )
 
     @app_commands.command(name="reminders", description="List your active reminders")
@@ -85,7 +86,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
         lines = []
         for i, r in enumerate(reminders, 1):
             ts = int(r["fire_at"])
-            lines.append(f"**{i}.** <t:{ts}:R> — {r['message']}")
+            lines.append(f"**{i}.** <t:{ts}:R> · `{r['_id']}` — {r['message']}")
 
         embed = discord.Embed(
             title="⏰ Your Reminders",
@@ -93,6 +94,17 @@ class RemindersCog(commands.Cog, name="Reminders"):
             color=discord.Color.blue(),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="cancelreminder", description="Cancel your scheduled reminder by ID")
+    async def cancel_reminder(self, interaction: discord.Interaction, reminder_id: str):
+        col = mongo_helper.get_collection("reminders")
+        if col is None or not ObjectId.is_valid(reminder_id):
+            await interaction.response.send_message("Storage unavailable or invalid reminder ID.", ephemeral=True)
+            return
+        result = await col.delete_one({"_id": ObjectId(reminder_id), "user_id": interaction.user.id,
+            "$or": [{"lease_id": {"$exists": False}}, {"lease_until": {"$lt": time.time()}}]})
+        await interaction.response.send_message("Reminder cancelled." if result.deleted_count
+            else "No matching reminder available to cancel. Delivery may already be in progress.", ephemeral=True)
 
     # ── Background checker ─────────────────────────────────────────
 

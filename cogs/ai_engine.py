@@ -565,7 +565,7 @@ class AIEngineCog(commands.Cog, name="AI Engine"):
             if data["cooldown_seconds"] > 0
         ) or "None"
         embed.add_field(
-            name="Failover Cooldown",
+            name="Provider cooldown telemetry",
             value=cooldown_text,
             inline=False,
         )
