@@ -80,7 +80,10 @@ class AntiNukeDetector:
             burst_threshold = 3
             base_score_per_action = 30.0
 
-        elif event_type in (SecurityEventType.WEBHOOK_CREATE, SecurityEventType.WEBHOOK_DELETE):
+        elif event_type in (SecurityEventType.OVERWRITE_CREATE, SecurityEventType.OVERWRITE_UPDATE,
+                            SecurityEventType.OVERWRITE_DELETE, SecurityEventType.CHANNEL_UPDATE):
+            category = "channel_permissions" if event_type != SecurityEventType.CHANNEL_UPDATE else "channel_update"
+        elif event_type in (SecurityEventType.WEBHOOK_CREATE, SecurityEventType.WEBHOOK_UPDATE, SecurityEventType.WEBHOOK_DELETE):
             category = "webhook_mutations"
             window_sec = 15.0
             burst_threshold = 3

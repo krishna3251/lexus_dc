@@ -36,7 +36,7 @@ class PolicyEngine:
         Returns list of SecurityActionType.
         """
         # Audit mode check: never return destructive actions in audit mode
-        is_audit = config.security_mode == "audit"
+        is_audit = config.security_mode != "enforce" or config.policy_unavailable or actor_trust == TrustLevel.UNKNOWN
 
         # Owner and Staff protections
         if actor_trust == TrustLevel.OWNER:
@@ -75,7 +75,7 @@ class PolicyEngine:
 
             if not is_audit and confidence >= conf_threshold:
                 actions.append(SecurityActionType.QUARANTINE)
-                if guild_state == SecurityState.PANIC or risk_score >= 90.0:
+                if config.lockdown_enabled and (guild_state == SecurityState.PANIC or risk_score >= 90.0):
                     actions.append(SecurityActionType.LOCKDOWN)
             return actions
 
@@ -93,7 +93,7 @@ class PolicyEngine:
                         actions.append(SecurityActionType.QUARANTINE)
                     else:
                         actions.append(SecurityActionType.TIMEOUT)
-        elif severity == Severity.MEDIUM:
+        elif severity == Severity.MEDIUM and confidence >= conf_threshold:
             if not is_audit and actor_trust in (TrustLevel.NEW_MEMBER, TrustLevel.SUSPICIOUS):
                 actions.append(SecurityActionType.TIMEOUT)
             elif config.profile == SecurityProfile.STRICT and not is_audit:

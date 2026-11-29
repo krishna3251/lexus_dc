@@ -89,7 +89,7 @@ class PerspectiveCog(commands.Cog, name="Perspective"):
                     return max(scores.values()), scores
 
         except Exception as e:
-            logger.debug(f"Perspective API error: {e}")
+            logger.debug("Perspective API failed (%s)", type(e).__name__)
             return None, None
 
     # -------------------- KARMA (MongoDB) --------------------
@@ -159,7 +159,7 @@ class PerspectiveCog(commands.Cog, name="Perspective"):
         action = "WARNING"
         try:
             if warnings >= 30:
-                await user.ban(reason="30 warnings reached")
+                await user.ban(reason="30 warnings reached", delete_message_seconds=0)
                 action = "BANNED"
             elif warnings >= 20:
                 await user.kick(reason="20 warnings reached")

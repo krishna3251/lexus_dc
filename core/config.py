@@ -4,6 +4,7 @@ Centralizes environment configuration without hardcoding secrets or guild-specif
 """
 
 from __future__ import annotations
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Optional
@@ -29,6 +30,16 @@ def _get_int(key: str, default: int) -> int:
         return default
 
 
+def _positive_seconds(key: str, default: float) -> float:
+    try:
+        seconds = float(os.getenv(key, default))
+        if seconds > 0 and math.isfinite(seconds):
+            return seconds
+    except ValueError:
+        pass
+    raise ValueError(f"{key} must be a positive finite number")
+
+
 @dataclass(frozen=True)
 class CoreConfig:
     # Discord credentials & general info
@@ -46,7 +57,7 @@ class CoreConfig:
 
     # Audio / Lavalink
     lavalink_uri: str = field(default_factory=lambda: os.getenv("LAVALINK_URI", "wss://lavalink-4-production-438b.up.railway.app"))
-    lavalink_password: str = field(default_factory=lambda: os.getenv("LAVALINK_PASSWORD", "lexus123"))
+    lavalink_password: str = field(default_factory=lambda: os.getenv("LAVALINK_PASSWORD", ""))
 
     # Security engine deployment settings
     security_enabled: bool = field(default_factory=lambda: _get_bool("SECURITY_ENABLED", True))
@@ -56,7 +67,7 @@ class CoreConfig:
 
     # Action budget defaults
     action_budget_limit: int = field(default_factory=lambda: _get_int("SECURITY_ACTION_BUDGET_LIMIT", 10))
-    action_budget_window: float = field(default_factory=lambda: float(os.getenv("SECURITY_ACTION_BUDGET_WINDOW", "10.0")))
+    action_budget_window: float = field(default_factory=lambda: _positive_seconds("SECURITY_ACTION_BUDGET_WINDOW", 10.0))
 
     def is_audit_mode(self) -> bool:
         return self.security_mode == "audit"

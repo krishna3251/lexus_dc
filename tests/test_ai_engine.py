@@ -43,6 +43,7 @@ class FakeProviderManager:
 
         if web_search:
             return ProviderReply(AIProvider.GROQ, "fake", {"role": "assistant", "content": "evidence"},
+                browser_urls=["https://docs.python.org/3/"],
                 text='{"findings":"A checked fact.","sources":[{"title":"Official","url":"https://docs.python.org/3/","excerpt":"A checked fact."}]}')
 
         if self.calls == 1 and not web_search:

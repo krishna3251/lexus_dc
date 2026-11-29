@@ -1,3 +1,5 @@
+from security.quarantine import quarantine_manager
+from security.models import GuildSecurityConfig
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -125,7 +127,7 @@ class Quarantine(commands.Cog):
 
             # Role hierarchy check
             bot_member = interaction.guild.get_member(self.bot.user.id)
-            if role.position >= bot_member.top_role.position:
+            if not quarantine_manager.valid_role(role.guild, role):
                 await interaction.response.send_message(
                     f"❌ That role ({role.mention}) is too high in the hierarchy! "
                     f"I can't assign roles above my own rank. I'm not *that* powerful! 💪", 
@@ -358,29 +360,21 @@ class Quarantine(commands.Cog):
                 return
 
             guild_cfg = self.get_guild_config(interaction.guild.id)
-            role = interaction.guild.get_role(guild_cfg["role"]) if guild_cfg["role"] else None
-            
-            if not role:
-                await interaction.response.send_message(
-                    "❌ No quarantine role configured! Can't free someone from a prison that doesn't exist! 🏛️", 
-                    ephemeral=True
-                )
+            if interaction.user.id != interaction.guild.owner_id and interaction.user.top_role <= user.top_role:
+                await interaction.response.send_message("Your role must be above this member.", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            result = await quarantine_manager.release_member(interaction.guild, user,
+                GuildSecurityConfig(interaction.guild.id, quarantine_role_id=guild_cfg["role"]))
+            if not result.success:
+                await interaction.followup.send(result.error, ephemeral=True)
                 return
 
-            if role not in user.roles:
-                await interaction.response.send_message(
-                    f"⚠️ {user.mention} isn't quarantined! You're trying to free someone who's already free! 🕊️", 
-                    ephemeral=True
-                )
-                return
-
-            await user.remove_roles(role, reason=f"Unquarantined by {interaction.user}")
-            
             # Reset warning count
             if user.id in guild_cfg["warning_count"]:
                 del guild_cfg["warning_count"][user.id]
             
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"✅ {user.mention} has been freed from quarantine! "
                 f"They've served their time! ⏰", 
                 ephemeral=True
@@ -396,12 +390,12 @@ class Quarantine(commands.Cog):
                 pass  # If we can't send follow-up, that's okay
                 
         except discord.Forbidden:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 self.get_random_response('permission_denied'), 
                 ephemeral=True
             )
         except Exception as e:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "❌ Failed to unquarantine user! Even freedom has bugs sometimes! 🐛", 
                 ephemeral=True
             )
@@ -462,13 +456,18 @@ class Quarantine(commands.Cog):
 
             # Role hierarchy check
             bot_member = message.guild.get_member(self.bot.user.id)
-            if role.position >= bot_member.top_role.position:
+            if not quarantine_manager.valid_role(role.guild, role):
                 self.logger.error(f"Quarantine role too high in hierarchy in {message.guild.name}")
                 return
 
             # Apply quarantine
             try:
-                await message.author.add_roles(role, reason="Triggered quarantine channel")
+                result = await quarantine_manager.quarantine_member(
+                    message.guild, message.author, "Triggered quarantine channel",
+                    GuildSecurityConfig(message.guild.id, quarantine_role_id=role.id))
+                if not result.success:
+                    self.logger.warning("Channel quarantine incomplete: %s", result.error)
+                    return
                 self.set_cooldown(message.guild.id, message.author.id)
                 
                 # Delete message if configured

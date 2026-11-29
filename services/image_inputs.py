@@ -5,6 +5,8 @@ import base64
 async def read_images(attachments):
     if len(attachments) > 3:
         raise ValueError("Attach up to three images per request.")
+    if sum(item.size for item in attachments) > 12 * 1024 * 1024:
+        raise ValueError("Images together must be 12 MB or smaller.")
     images = []
     total = 0
     for attachment in attachments:

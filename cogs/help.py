@@ -237,11 +237,18 @@ class CategorySelect(discord.ui.Select):
 class HelpView(discord.ui.View):
     """Interactive view for the terminally confused"""
     
-    def __init__(self, help_cog):
+    def __init__(self, help_cog, owner_id):
         super().__init__(timeout=60)
+        self.owner_id = owner_id
         self.help_cog = help_cog
         self.add_item(CategorySelect(help_cog))
     
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.owner_id:
+            return True
+        await interaction.response.send_message("Open your own help menu to navigate.", ephemeral=True)
+        return False
+
     @discord.ui.button(label="🏠 HOME", style=discord.ButtonStyle.primary)
     async def home_button(self, interaction: discord.Interaction, button):
         """Return to main menu because people get lost"""
@@ -326,7 +333,7 @@ class SarcasticHelpCommands(SarcasticHelpCog):
     
     @app_commands.command(name="help", description="Browse commands and bot features")
     async def help_slash(self, interaction: discord.Interaction):
-        view = HelpView(self)
+        view = HelpView(self, interaction.user.id)
         embed = view._create_main_embed()
         
         await interaction.response.send_message(embed=embed, view=view, ephemeral=False)
@@ -334,7 +341,7 @@ class SarcasticHelpCommands(SarcasticHelpCog):
     
     @commands.command(name="help", help="Browse commands and bot features")
     async def help_prefix(self, ctx):
-        view = HelpView(self)
+        view = HelpView(self, ctx.author.id)
         embed = view._create_main_embed()
         
         message = await ctx.send(embed=embed, view=view)

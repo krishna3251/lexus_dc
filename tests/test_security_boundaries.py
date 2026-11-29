@@ -72,7 +72,7 @@ class AIHierarchyTests(unittest.IsolatedAsyncioTestCase):
         self.context = ToolContext(SimpleNamespace(user=SimpleNamespace(id=400)), self.guild, None,
                                    self.user, confirmed_mutations=True)
         policy = patch("security.engine.security_engine.get_guild_config", new=AsyncMock(
-            return_value=SimpleNamespace(protected_roles=[], trusted_users=[])))
+            return_value=SimpleNamespace(policy_unavailable=False, protected_roles=[], trusted_users=[])))
         policy.start()
         self.addCleanup(policy.stop)
 

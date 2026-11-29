@@ -30,7 +30,7 @@ from security.scoring import GuildHeatManager, SecurityStateMachine, calculate_r
 from security.incidents import IncidentManager, Incident
 from security.policies import PolicyEngine
 from security.actions import action_engine
-from security.spam import SpamDetector
+from security.spam import normalize_content, SpamDetector
 from security.raid import RaidDetector
 from security.join_gate import JoinGate
 from security.anti_nuke import AntiNukeDetector
@@ -246,13 +246,14 @@ class SecurityEngine:
                 ev = self.spam_detector.evaluate(event)
                 if ev:
                     evidence_list.append(ev)
-                    # Check for distributed pattern via raid detector
-                    norm_text = event.metadata.get("content", "")
-                    raid_ev = self.raid_detector.evaluate_message_pattern(event, norm_text)
-                    if raid_ev:
-                        evidence_list.append(raid_ev)
             except Exception as e:
                 logger.error(f"Spam detector error: {e}", exc_info=True)
+
+        if event.event_type.is_message_level() and config.raid_enabled:
+            norm_text = normalize_content(event.metadata.get("content", ""))
+            raid_ev = self.raid_detector.evaluate_message_pattern(event, norm_text)
+            if raid_ev:
+                evidence_list.append(raid_ev)
 
         # Join Gate & Raid Detector (for Member Joins)
         elif event.event_type == SecurityEventType.MEMBER_JOIN:
@@ -271,7 +272,7 @@ class SecurityEngine:
                     join_trust, ev_join = self.join_gate.evaluate(event, current_state, created_at, has_def_avatar)
                     if ev_join:
                         evidence_list.append(ev_join)
-                    if join_trust == TrustLevel.SUSPICIOUS:
+                    if join_trust == TrustLevel.SUSPICIOUS and trust in (TrustLevel.NEW_MEMBER, TrustLevel.MEMBER):
                         trust = TrustLevel.SUSPICIOUS
                 except Exception as e:
                     logger.error(f"Join gate error: {e}", exc_info=True)
@@ -286,7 +287,7 @@ class SecurityEngine:
                 logger.error(f"Anti-nuke detector error: {e}", exc_info=True)
 
         # Permission Guard (for Role Updates)
-        if event.event_type == SecurityEventType.ROLE_UPDATE:
+        if config.antinuke_enabled and event.event_type in (SecurityEventType.ROLE_UPDATE, SecurityEventType.MEMBER_ROLE_UPDATE):
             try:
                 before_perms = extra_ctx.get("before_permissions", 0)
                 after_perms = extra_ctx.get("after_permissions", 0)
@@ -375,8 +376,10 @@ class SecurityEngine:
         else:
             incident.add_event(event)
             incident.add_evidence(best_ev)
-            if severity.value > incident.severity.value:
+            if list(Severity).index(severity) > list(Severity).index(incident.severity):
                 incident.severity = severity
+
+        incident.decision_risk = max(incident.decision_risk, risk_score)
 
         # 8. Policy Evaluation
         planned_actions = self.policies.evaluate(
@@ -408,7 +411,7 @@ class SecurityEngine:
                 result = await self.actions.execute(
                     action=act_type,
                     guild=target_guild,
-                    target_id=event.actor_id,
+                    target_id=event.target_id if event.event_type == SecurityEventType.BOT_ADD else event.actor_id,
                     reason=best_ev.reason,
                     config=config,
                     bot_member=bot_member,
@@ -416,7 +419,9 @@ class SecurityEngine:
                 )
                 action_results.append(result)
                 incident.add_action(result)
-                self.actions_executed += 1
+                await security_db.log_action({**result.to_dict(), "guild_id": guild_id, "incident_id": incident.incident_id})
+                if result.success and not result.idempotent_skip and act_type not in (SecurityActionType.LOG, SecurityActionType.ALERT):
+                    self.actions_executed += 1
 
                 # Structured log
                 security_logger.event(
@@ -442,7 +447,6 @@ class SecurityEngine:
                 )
                 action_results.append(sim_res)
                 incident.add_action(sim_res)
-                self.actions_executed += 1
 
         # 10. Persistence
         await self.incidents.persist_incident(incident)

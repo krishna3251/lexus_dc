@@ -7,6 +7,8 @@ import threading
 import asyncio
 from pathlib import Path
 from discord.ext import commands, tasks
+from logging.handlers import RotatingFileHandler
+from core.config import config
 from core.environment import load_environment
 from core.interaction_response import interaction_unavailable, report_error
 from services.lavalink import LavalinkConnection
@@ -50,16 +52,16 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s]: %(message)s",
     handlers=[
         logging.StreamHandler(),
-        logging.FileHandler("logs/bot_log.txt", encoding="utf-8")
+        RotatingFileHandler("logs/bot_log.txt", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     ]
 )
 from core.logging import install_secret_redaction
 install_secret_redaction()
 
-BOT_OWNER_ID      = 486555340670894080
-BOT_VERSION       = "2.0.0"
-LAVALINK_URI      = os.getenv("LAVALINK_URI",      "wss://lavalink-4-production-438b.up.railway.app")
-LAVALINK_PASSWORD = os.getenv("LAVALINK_PASSWORD", "lexus123")
+BOT_OWNER_ID = config.owner_id
+BOT_VERSION = config.bot_version
+LAVALINK_URI = config.lavalink_uri
+LAVALINK_PASSWORD = config.lavalink_password
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -130,7 +132,8 @@ class Bot(commands.Bot):
         for filename in priority + rest:
             cog_path = f"cogs.{filename[:-3]}"
             try:
-                await self.load_extension(cog_path)
+                if cog_path not in self.extensions:
+                    await self.load_extension(cog_path)
                 loaded.append(filename)
                 logging.info(f"✅ Loaded: {cog_path}")
             except Exception as e:
@@ -151,8 +154,9 @@ class Bot(commands.Bot):
         if not self.required_cogs_loaded:
             raise RequiredCogError(f"Required Discord modules failed: {', '.join(sorted(required.difference(loaded)))}")
 
-        self.status_rotation.start()
-        if MONGO_AVAILABLE and mongo_helper and mongo_helper.get_db() is None:
+        if not self.status_rotation.is_running():
+            self.status_rotation.start()
+        if MONGO_AVAILABLE and mongo_helper and mongo_helper.get_db() is None and not self.connect_database.is_running():
             self.connect_database.start()
 
     @tasks.loop(seconds=30)
@@ -203,9 +207,15 @@ class Bot(commands.Bot):
             ctx = await self.get_context(message)
             if ctx.valid:
                 await self.invoke(ctx)
-                self.commands_used += 1
         finally:
             self.processing_commands.discard(message.id)
+
+    async def on_command_completion(self, ctx):
+        self.commands_used += 1
+
+    async def on_app_command_completion(self, interaction, command):
+        if not hasattr(command, "wrapped"):
+            self.commands_used += 1
 
     @tasks.loop(minutes=5)
     async def status_rotation(self):
@@ -214,7 +224,7 @@ class Bot(commands.Bot):
             f"over {len(self.guilds)} servers",
             f"{len(self.users)} users",
             f"{self.commands_used} commands used",
-            "LX Bot v2.0 | lx bio",
+            f"Lexus v{BOT_VERSION} | lx bio",
         ]
         await self.change_presence(
             activity=discord.Activity(
@@ -235,7 +245,7 @@ if fastapi_app is not None:
 
 
 async def connect_lavalink():
-    if bot.lavalink is not None:
+    if bot.lavalink is not None and LAVALINK_PASSWORD:
         await bot.lavalink.connect(bot, LAVALINK_URI, LAVALINK_PASSWORD)
 
 

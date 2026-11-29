@@ -23,13 +23,15 @@ class EventDeduplicator:
     def _make_key(self, event: SecurityEvent) -> tuple:
         # Round timestamp into discrete buckets
         bucket = int(event.timestamp / self.bucket_size)
-        item_id = event.metadata.get("message_id") or event.metadata.get("audit_id")
+        item_id = event.metadata.get("message_id") or event.metadata.get("audit", {}).get("audit_id") or event.metadata.get("audit_id")
+        if item_id:
+            return (event.guild_id, event.event_type.value, item_id)
         return (
             event.guild_id,
             event.event_type.value,
             event.actor_id,
             event.target_id,
-            item_id,
+            event.channel_id,
             bucket
         )
 

@@ -4,6 +4,7 @@ Provides clear, audit-ready log streams without leaking secrets.
 """
 
 from __future__ import annotations
+from logging.handlers import RotatingFileHandler
 import logging
 import os
 import sys
@@ -16,7 +17,8 @@ class SecretRedactionFilter(logging.Filter):
     """Redact configured credentials and bearer tokens, including exception text."""
     SECRET_NAMES = ("DISCORD_TOKEN", "GROQ_API_KEY", "GEMINI_API_KEY", "TAVILY_API_KEY", "MONGO_URI",
                     "API_SECRET_KEY", "AI_GATEWAY_API_KEY", "OPENROUTER_API_KEY",
-                    "NVIDIA_API_KEY", "GOOGLE_API_KEY", "LAVALINK_PASSWORD")
+                    "NVIDIA_API_KEY", "GOOGLE_API_KEY", "LAVALINK_PASSWORD", "YOUTUBE_API_KEY", "OPENWEATHER_API_KEY",
+                    "TENOR_API_KEY", "GIPHY_API_KEY", "PERSPECTIVE_API_KEY", "HELP_LOGGER_WEBHOOK", "NGC_API_KEY")
 
     def redact(self, text: str) -> str:
         for name in self.SECRET_NAMES:
@@ -65,7 +67,7 @@ def setup_logging(
         root_logger.addHandler(stream_handler)
 
         bot_file_path = os.path.join(target_dir, log_file)
-        file_handler = logging.FileHandler(bot_file_path, encoding="utf-8")
+        file_handler = RotatingFileHandler(bot_file_path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
         file_handler.setFormatter(formatter)
         file_handler.setLevel(numeric_level)
         root_logger.addHandler(file_handler)
@@ -78,7 +80,7 @@ def setup_logging(
     sec_file_path = os.path.join(target_dir, security_file)
     if not any(isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", "").endswith(security_file) for h in sec_logger.handlers):
         sec_formatter = logging.Formatter("%(asctime)s [SECURITY] [%(levelname)s]: %(message)s")
-        sec_handler = logging.FileHandler(sec_file_path, encoding="utf-8")
+        sec_handler = RotatingFileHandler(sec_file_path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
         sec_handler.setFormatter(sec_formatter)
         sec_handler.setLevel(numeric_level)
         sec_logger.addHandler(sec_handler)
@@ -125,7 +127,7 @@ class SecurityLogger:
         reason: str,
         error: Optional[Exception] = None
     ) -> None:
-        err_msg = f" | Error={type(error).__name__}: {error}" if error else ""
+        err_msg = f" | Error={type(error).__name__}" if error else ""
         self._logger.error(
             f"ACTION_FAILURE: Guild={guild_id} | Action={action} | Target={target} | Reason={reason}{err_msg}"
         )
@@ -154,7 +156,7 @@ class SecurityLogger:
 
     def database_failure(self, operation: str, error: Exception) -> None:
         self._logger.error(
-            f"DATABASE_FAILURE: Operation={operation} | Error={type(error).__name__}: {error}"
+            f"DATABASE_FAILURE: Operation={operation} | Error={type(error).__name__}"
         )
 
     def audit_failure(self, guild_id: int, action_type: str, reason: str) -> None:

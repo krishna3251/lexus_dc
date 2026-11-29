@@ -75,7 +75,7 @@ class RemindersCog(commands.Cog, name="Reminders"):
             await interaction.response.send_message("❌ Database unavailable.", ephemeral=True)
             return
 
-        cursor = col.find({"user_id": interaction.user.id}).sort("fire_at", 1).limit(10)
+        cursor = col.find({"user_id": interaction.user.id, "failed": {"$ne": True}}).sort("fire_at", 1).limit(10)
         reminders = await cursor.to_list(length=10)
 
         if not reminders:
@@ -140,6 +140,14 @@ class RemindersCog(commands.Cog, name="Reminders"):
             if not reminder.get("public_fallback") or not reminder.get("channel_id"):
                 raise
             channel = self.bot.get_channel(reminder["channel_id"]) or await self.bot.fetch_channel(reminder["channel_id"])
+            guild = getattr(channel, "guild", None)
+            if guild is None or guild.id != reminder.get("guild_id"):
+                raise
+            member = await guild.fetch_member(user.id)
+            if not channel.permissions_for(member).view_channel:
+                raise
+            if isinstance(channel, discord.Thread) and channel.is_private() and not channel.permissions_for(member).manage_threads:
+                await channel.fetch_member(user.id)
             await channel.send(
                 f"{user.mention} ⏰ Reminder: {reminder['message']}",
                 allowed_mentions=discord.AllowedMentions(users=[user], roles=False, everyone=False),

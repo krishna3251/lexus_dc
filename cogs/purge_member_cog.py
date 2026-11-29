@@ -1,4 +1,5 @@
 import discord
+import mongo_helper
 from discord import app_commands, ui
 from discord.ext import commands
 import logging
@@ -77,6 +78,10 @@ class PurgeMemberCog(commands.Cog):
         # Wait for the user's confirmation
         await view.wait()
         
+        if view.value and not all(interaction.channel.permissions_for(m).manage_messages
+                                  for m in (interaction.user, interaction.guild.me)):
+            await interaction.followup.send("Manage Messages is required in this channel.", ephemeral=True)
+            return
         if view.value:
             # User confirmed, proceed with purge
             def is_user_message(msg):
@@ -98,8 +103,9 @@ class PurgeMemberCog(commands.Cog):
                 
                 # Log the purge to the server's audit log
                 try:
-                    log_channel = discord.utils.get(interaction.guild.text_channels, name="mod-logs")
-                    if log_channel:
+                    cfg = await mongo_helper.get_guild_config(interaction.guild_id)
+                    log_channel = interaction.guild.get_channel(cfg.get("log_channel"))
+                    if log_channel and not log_channel.permissions_for(interaction.guild.default_role).view_channel:
                         log_embed = discord.Embed(
                             title="⚡ MESSAGE PURGE EXECUTED",
                             description=f"**Moderator:** {interaction.user.mention}\n**Target:** {member.mention}\n**Channel:** {interaction.channel.mention}\n**Messages Deleted:** {len(deleted)}",

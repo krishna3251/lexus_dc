@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 
 from cogs.autorole import AutoroleCog
 from cogs.search import YoutubeView
@@ -23,6 +23,10 @@ class Journal:
         for entry in list(self.entries.values()):
             if entry["guild_id"] == query["guild_id"]:
                 yield entry
+
+    async def update_one(self, key, update):
+        self.entries[key["_id"]].update(update["$set"])
+        return SimpleNamespace(matched_count=1)
 
     async def delete_one(self, key):
         del self.entries[key["_id"]]
@@ -92,9 +96,9 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.next_button.disabled)
         self.assertEqual(view.create_embed().fields[1].name, "Published")
 
-    async def test_role_panel_persists_with_motor_collection(self):
-        client = AsyncIOMotorClient("mongodb://localhost:27017", connect=False)
-        self.addCleanup(client.close)
+    async def test_role_panel_persists_with_async_collection(self):
+        client = AsyncMongoClient("mongodb://localhost:27017", connect=False)
+        self.addAsyncCleanup(client.close)
         collection = client.test.reaction_roles
         message = SimpleNamespace(id=1, channel=SimpleNamespace(id=2))
         interaction = SimpleNamespace(

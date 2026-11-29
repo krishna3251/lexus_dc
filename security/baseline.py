@@ -30,14 +30,13 @@ class BaselineManager:
     async def capture_and_save_baseline(
         self,
         guild: discord.Guild,
-        current_state: SecurityState,
-        force: bool = False
+        current_state: SecurityState
     ) -> tuple[bool, str, Optional[GuildStructureSnapshot]]:
         """
         Capture current server structure as the new trusted baseline.
-        Fails safely if the server is in an elevated or threat state unless force is True.
+        Fails safely if the server is in an elevated or threat state.
         """
-        if not force and not self.can_update_baseline(current_state):
+        if not self.can_update_baseline(current_state):
             return (
                 False,
                 f"Cannot update baseline while server security state is {current_state.value}. "

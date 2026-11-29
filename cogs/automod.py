@@ -48,9 +48,7 @@ class AutomodCog(commands.Cog, name="Automod"):
     )
     @app_commands.default_permissions(manage_guild=True)
     async def automod_toggle(self, interaction: discord.Interaction, feature: str, enabled: bool):
-        cfg = await self._get_automod_config(interaction.guild_id)
-        cfg[feature] = enabled
-        await mongo_helper.update_guild_config(interaction.guild_id, {"automod": cfg})
+        await mongo_helper.update_guild_config(interaction.guild_id, {f"automod.{feature}": enabled})
         status = "enabled" if enabled else "disabled"
         await interaction.response.send_message(f"✅ Automod `{feature}` {status}.", ephemeral=True)
 
@@ -80,15 +78,12 @@ class AutomodCog(commands.Cog, name="Automod"):
             await interaction.response.send_message("Please provide a word.", ephemeral=True)
             return
 
-        word_lower = word.lower()
-        if action == "add":
-            if word_lower not in words:
-                words.append(word_lower)
-        elif action == "remove":
-            words = [w for w in words if w != word_lower]
-
-        cfg["bad_words"] = words
-        await mongo_helper.update_guild_config(interaction.guild_id, {"automod": cfg})
+        col = mongo_helper.get_collection("guild_config")
+        if col is None:
+            await interaction.response.send_message("Settings storage is unavailable.", ephemeral=True)
+            return
+        operator = "$addToSet" if action == "add" else "$pull"
+        await col.update_one({"guild_id": interaction.guild_id}, {operator: {"automod.bad_words": word.lower()}}, upsert=True)
         await interaction.response.send_message(f"✅ Bad words updated.", ephemeral=True)
 
     # ── Listener ───────────────────────────────────────────────────
@@ -142,8 +137,9 @@ class AutomodCog(commands.Cog, name="Automod"):
         if violations:
             try:
                 await message.delete()
-            except discord.Forbidden:
-                pass
+            except discord.HTTPException:
+                logger.warning("Automod deletion failed in guild %s", message.guild.id)
+                return
 
             reason = ", ".join(violations)
             embed = discord.Embed(

@@ -26,16 +26,28 @@ class CloseButton(discord.ui.View):
 
     @discord.ui.button(label="Close Ticket", style=discord.ButtonStyle.danger, custom_id="ticket_close")
     async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not interaction.user.guild_permissions.manage_threads:
+        if not isinstance(interaction.channel, discord.Thread) or not interaction.channel.permissions_for(interaction.user).manage_threads:
             await interaction.response.send_message("❌ You don't have permission.", ephemeral=True)
             return
 
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         thread = interaction.channel
 
+        col = mongo_helper.get_collection("tickets")
+        if col is None:
+            await interaction.followup.send("Ticket storage is unavailable.", ephemeral=True)
+            return
+        doc = await col.find_one({"guild_id": interaction.guild_id, "thread_id": thread.id})
+        if not doc:
+            await interaction.followup.send("This ticket is already closed or unavailable.", ephemeral=True)
+            return
+        await thread.edit(archived=True, locked=True)
         # Build transcript
         messages = []
-        async for msg in thread.history(limit=500, oldest_first=True):
+        async for msg in thread.history(limit=501, oldest_first=True):
+            if len(messages) == 500:
+                messages.append("[Transcript limited to the first 500 messages.]")
+                break
             ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
             messages.append(f"[{ts}] {msg.author}: {msg.content}")
 
@@ -44,14 +56,8 @@ class CloseButton(discord.ui.View):
             io.BytesIO(transcript_text.encode()), filename=f"ticket-{thread.id}.txt"
         )
 
-        # Send transcript to the ticket opener (first message author)
-        opener_id = None
-        col = mongo_helper.get_collection("tickets")
-        if col is not None:
-            doc = await col.find_one({"thread_id": thread.id})
-            if doc:
-                opener_id = doc.get("user_id")
-
+        opener_id = doc.get("user_id")
+        delivered = False
         if opener_id:
             try:
                 user = interaction.guild.get_member(opener_id) or await interaction.guild.fetch_member(opener_id)
@@ -63,11 +69,11 @@ class CloseButton(discord.ui.View):
                         f"📋 Your ticket in **{interaction.guild.name}** was closed. Transcript attached.",
                         file=transcript_file,
                     )
-                except discord.Forbidden:
+                    delivered = True
+                except discord.HTTPException:
                     pass
 
-        await thread.send("🔒 Ticket closed.")
-        await thread.edit(archived=True, locked=True)
+        await interaction.followup.send("Ticket closed. Transcript " + ("delivered." if delivered else "undelivered."), ephemeral=True)
 
         if col is not None:
             await col.delete_one({"thread_id": thread.id})
@@ -117,9 +123,12 @@ class TicketsCog(commands.Cog, name="Tickets"):
         if not isinstance(channel, discord.TextChannel):
             await respond(interaction, "Choose a valid text channel for tickets.", ephemeral=True)
             return
+        if not channel.permissions_for(interaction.user).view_channel:
+            await respond(interaction, "You need access to the configured ticket channel.", ephemeral=True)
+            return
         thread = await channel.create_thread(
             name=f"ticket-{interaction.user.name}",
-            type=discord.ChannelType.private_thread,
+            type=discord.ChannelType.private_thread, invitable=False,
             reason=f"Support ticket by {interaction.user}",
         )
 

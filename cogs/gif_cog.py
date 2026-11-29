@@ -96,7 +96,7 @@ class AIPinger(commands.Cog):
                             return gif["media_formats"]["gif"]["url"]
             return None
         except Exception as e:
-            logger.warning(f"Tenor API error: {e}")
+            logger.warning("Tenor API failed (%s)", type(e).__name__)
             return None
     
     async def get_giphy_gif(self, search_term: str) -> Optional[str]:
@@ -123,7 +123,7 @@ class AIPinger(commands.Cog):
                             return gif["images"]["original"]["url"]
             return None
         except Exception as e:
-            logger.warning(f"Giphy API error: {e}")
+            logger.warning("Giphy API failed (%s)", type(e).__name__)
             return None
     
     async def get_random_gif(self, config: Dict) -> Optional[str]:
@@ -247,11 +247,14 @@ class AIPinger(commands.Cog):
             
             # Select random channel and member
             channel = random.choice(valid_channels)
-            member = random.choice(eligible_members)
+            visible_members = [m for m in eligible_members if channel.permissions_for(m).view_channel]
+            if not visible_members:
+                continue
+            member = random.choice(visible_members)
             
             # Generate message
             if config["ai_enabled"]:
-                message = await self.generate_ai_message(guild.name, member.display_name, user_id=member.id, guild_id=guild.id)
+                message = await self.generate_ai_message("the server", "a member", user_id=member.id, guild_id=guild.id)
             else:
                 message = f"@{member.display_name} Random ping! Kya chal raha hai? 🎯"
             
@@ -281,7 +284,8 @@ class AIPinger(commands.Cog):
                 await channel.send(content=member.mention, embed=embed)
                 logger.debug(f"Pinged {member.display_name} in {guild.name} with GIF: {bool(gif_url)}")
             except Exception as e:
-                logger.warning(f"Failed to send ping: {e}")
+                logger.warning("Scheduled ping failed (%s)", type(e).__name__)
+                continue
             
             # Update next ping time
             config["next_ping"] = (now + datetime.timedelta(hours=config["interval_hours"])).timestamp()

@@ -19,7 +19,7 @@ from services.ai_engine.models import AIRequest
 from services.ai_engine.tools import ToolContext
 from services.ai_engine.providers import ProviderError
 from services.discord_output import send_reply
-from services.image_inputs import read_images, set_reaction
+from services.image_inputs import set_reaction
 from services.cache import TTLCache
 
 logger = logging.getLogger(__name__)
@@ -103,8 +103,8 @@ class AIEngineCog(commands.Cog, name="AI Engine"):
             if channel is not None and hasattr(channel, "send"):
                 notices.append(await channel.send(text, allowed_mentions=discord.AllowedMentions.none()))
         try:
-            request.images = await read_images(list(attachments))
-            result = await self.engine.ask(request, ToolContext(self.bot, guild, channel, user), progress=progress)
+            result = await self.engine.ask(request, ToolContext(self.bot, guild, channel, user),
+                                           progress=progress, attachments=attachments)
             await set_reaction(source_message, "✅" if result.success else "❌")
         except ValueError as exc:
             await set_reaction(source_message, "❌")
@@ -400,9 +400,7 @@ class AIEngineCog(commands.Cog, name="AI Engine"):
             await ctx.defer(ephemeral=True)
         guild = getattr(ctx.guild, "id", None)
         await self.engine.capacity.cancel_user(ctx.author.id, guild)
-        prefs = await self.engine.memory.preferences(ctx.author.id, guild)
-        ok = await self.engine.memory.set_preferences(ctx.author.id, guild, history_enabled=history,
-                                                     external_allowed=external, style=prefs["style"])
+        ok = await self.engine.memory.set_preferences(ctx.author.id, guild, history_enabled=history, external_allowed=external)
         await self._private(ctx, "Settings saved. Previously sent external requests cannot be recalled." if ok else "Settings could not be saved.")
 
     @ai_memory.command(name="remember")
@@ -411,7 +409,7 @@ class AIEngineCog(commands.Cog, name="AI Engine"):
         if ctx.interaction:
             await ctx.defer(ephemeral=True)
         ok = await self.engine.memory.remember(ctx.author.id, getattr(ctx.guild, "id", None), key, value)
-        await self._private(ctx, "Memory saved for you in this scope." if ok else "Memory could not be saved.")
+        await self._private(ctx, "Saved. This memory can inform your replies throughout this server and can be sent to your enabled AI provider." if ok else "Memory could not be saved.")
 
     @ai_memory.command(name="recall")
     async def memory_recall(self, ctx: commands.Context) -> None:
@@ -438,7 +436,11 @@ class AIEngineCog(commands.Cog, name="AI Engine"):
         """Delete your history, approved memories and feedback in this scope."""
         if ctx.interaction:
             await ctx.defer(ephemeral=True)
-        ok = await self.engine.clear_user(ctx.author.id, getattr(ctx.guild, "id", None))
+        guild = getattr(ctx.guild, "id", None)
+        coder = self.bot.get_cog("CodeCog")
+        if coder and coder.memory:
+            coder.memory.clear_guild_history(ctx.author.id, guild)
+        ok = await self.engine.clear_user(ctx.author.id, guild)
         await self._private(ctx, "Your memories, history and feedback were cleared. Privacy choices were retained." if ok else "Deletion could not be completed.")
 
     @ai_memory.command(name="style")
@@ -447,9 +449,7 @@ class AIEngineCog(commands.Cog, name="AI Engine"):
         if ctx.interaction:
             await ctx.defer(ephemeral=True)
         guild = getattr(ctx.guild, "id", None)
-        prefs = await self.engine.memory.preferences(ctx.author.id, guild)
-        ok = await self.engine.memory.set_preferences(ctx.author.id, guild, history_enabled=bool(prefs['history_enabled']),
-                                                     external_allowed=bool(prefs['external_allowed']), style="" if style == "adaptive" else style)
+        ok = await self.engine.memory.set_preferences(ctx.author.id, guild, style="" if style == "adaptive" else style)
         await self._private(ctx, "Style preference saved." if ok else "Unknown style or storage failure.")
 
     @commands.hybrid_command(name="aicancel")

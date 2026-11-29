@@ -53,9 +53,11 @@ def _without_model_sources(text: str) -> str:
     parts = _CODE.split(text)
     heading = re.compile(r"(?im)^(?:\d+[.)]\s+)?(?:#{1,6}\s+)?(?:\*\*)?(?:sources|references|source links)(?:\*\*)?\s*(?::|$)")
     for index in range(0, len(parts), 2):
-        match = heading.search(parts[index])
-        if match:
-            return ("".join(parts[:index]) + parts[index][:match.start()]).rstrip()
+        for match in heading.finditer(parts[index]):
+            tail = parts[index][match.end():] + "".join(parts[index + 1:])
+            lines = [line.strip() for line in tail.splitlines() if line.strip()]
+            if all(re.search(r"https?://", line) for line in lines):
+                return ("".join(parts[:index]) + parts[index][:match.start()]).rstrip()
     return text
 
 

@@ -55,5 +55,6 @@ class ToolExecutor:
             logger.warning("AI tool timed out: %s", call.name)
             return {
                 "success": False,
-                "error": f"Tool timed out after {self.timeout_seconds:.1f}s.",
+                "outcome": "unknown",
+                "error": "Discord completion is unknown after timeout. Inspect the live state before retrying.",
             }

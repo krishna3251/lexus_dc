@@ -125,6 +125,7 @@ class BroadcastCog(commands.Cog):
             candidates = list(guild.text_channels)
 
         # Filter out excluded channels and channels where the bot cannot speak
+        candidates = list({channel.id: channel for channel in candidates}.values())
         targets: list[discord.TextChannel] = [
             ch
             for ch in candidates
@@ -182,7 +183,7 @@ class BroadcastCog(commands.Cog):
         embed = discord.Embed(title="📡 Broadcast Complete", color=embed_color)
         embed.add_field(
             name="Command Sent",
-            value=f"```{command}```",
+            value=f"```{command[:1018]}```",
             inline=False,
         )
         embed.add_field(name="Channels Targeted", value=str(total_targeted), inline=True)

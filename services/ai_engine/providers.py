@@ -156,7 +156,25 @@ class CompatibleProvider:
                 for call in parsed_calls
             ]
 
+        # Only provider-generated URL annotations and executed search results
+        # establish provenance. The assistant's text cannot attest to its own links.
+        urls = []
+        if web_search:
+            payload = message.model_dump() if hasattr(message, "model_dump") else {}
+            for annotation in payload.get("annotations") or ():
+                if isinstance(annotation, dict):
+                    citation = annotation.get("url_citation") or {}
+                    if isinstance(citation, dict) and isinstance(citation.get("url"), str):
+                        urls.append(citation["url"])
+            for tool in payload.get("executed_tools") or ():
+                if not isinstance(tool, dict):
+                    continue
+                results = tool.get("search_results") or {}
+                for item in results.get("results", []) if isinstance(results, dict) else ():
+                    if isinstance(item, dict) and isinstance(item.get("url"), str):
+                        urls.append(item["url"])
         return ProviderReply(
+            browser_urls=urls,
             provider=self.provider,
             model=self.model,
             assistant_message=assistant_message,

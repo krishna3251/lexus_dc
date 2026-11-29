@@ -232,8 +232,7 @@ class AIMemoryService:
         user_id: int,
         guild_id: int,
         channel_id: int,
-        role: str,
-        content: str,
+        turns: list[tuple[str, str]],
         request_id: str,
     ) -> bool:
         now = time.time()
@@ -241,22 +240,14 @@ class AIMemoryService:
         try:
             conn.execute("BEGIN IMMEDIATE")
             self._cleanup_sync(conn, now)
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO ai_conversations
                     (user_id, guild_id, channel_id, role, content, request_id, created_at, expires_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    int(user_id),
-                    guild_id,
-                    channel_id,
-                    role,
-                    content,
-                    request_id[:64],
-                    now,
-                    now + self.history_ttl,
-                ),
+                [(int(user_id), guild_id, channel_id, role, content, request_id[:64],
+                  now, now + self.history_ttl) for role, content in turns],
             )
             keep = self.max_history * 4
             conn.execute(
@@ -297,10 +288,13 @@ class AIMemoryService:
         content: str,
         request_id: str,
     ) -> bool:
-        if role not in {"user", "assistant"}:
+        return await self.add_turns(user_id, guild_id, channel_id, [(role, content)], request_id)
+
+    async def add_turns(self, user_id, guild_id, channel_id, turns, request_id):
+        if any(role not in {"user", "assistant"} for role, _ in turns):
             return False
-        content = content.strip()[:4000]
-        if not content or not await self._ensure_ready():
+        turns = [(role, content.strip()[:4000]) for role, content in turns]
+        if not all(content for _, content in turns) or not await self._ensure_ready():
             return False
         try:
             async with self._operation_lock:
@@ -309,8 +303,7 @@ class AIMemoryService:
                     int(user_id),
                     self._scope_id(guild_id),
                     self._scope_id(channel_id),
-                    role,
-                    content,
+                    turns,
                     request_id,
                 )
         except Exception:
@@ -559,7 +552,7 @@ class AIMemoryService:
         result = []
         for item in sorted(memories, key=score, reverse=True):
             size = len(item['key']) + len(item['value'])
-            if size <= max_chars:
+            if score(item) > 0 and size <= max_chars:
                 result.append(item)
                 max_chars -= size
         return result
@@ -589,16 +582,21 @@ class AIMemoryService:
         return await self._operation(read, {"history_enabled": False, "external_allowed": False, "style": ""})
 
     async def set_preferences(self, user_id: int, guild_id: int | None, *,
-                              history_enabled: bool, external_allowed: bool, style: str = "") -> bool:
+                              history_enabled: bool | None = None, external_allowed: bool | None = None,
+                              style: str | None = None) -> bool:
         from .brain import ResponseStyle
         if style and style not in ResponseStyle.STYLES:
             return False
         def write(conn):
-            conn.execute("INSERT INTO ai_preferences VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, guild_id) DO UPDATE SET history_enabled=excluded.history_enabled, external_allowed=excluded.external_allowed, style=excluded.style",
-                         (user_id, self._scope_id(guild_id), bool(history_enabled), bool(external_allowed), style))
-            if not history_enabled:
-                conn.execute("DELETE FROM ai_conversations WHERE user_id=? AND guild_id=?",
-                             (user_id, self._scope_id(guild_id)))
+            scope = (user_id, self._scope_id(guild_id))
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT OR IGNORE INTO ai_preferences (user_id,guild_id) VALUES (?,?)", scope)
+            conn.execute("UPDATE ai_preferences SET history_enabled=COALESCE(?,history_enabled), "
+                         "external_allowed=COALESCE(?,external_allowed), style=COALESCE(?,style) "
+                         "WHERE user_id=? AND guild_id=?", (history_enabled, external_allowed, style, *scope))
+            if history_enabled is False:
+                conn.execute("DELETE FROM ai_conversations WHERE user_id=? AND guild_id=?", scope)
+            conn.execute("COMMIT")
             return True
         return await self._operation(write, False)
 

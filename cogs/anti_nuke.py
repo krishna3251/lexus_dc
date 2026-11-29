@@ -88,15 +88,16 @@ class AntiNukeCog(commands.Cog):
         """Add a violation and check if user crossed the line"""
         now = datetime.now()
         max_actions, time_window = self._get_thresholds(guild_id)
-        if user_id not in self.violations:
-            self.violations[user_id] = []
+        key = (guild_id, user_id)
+        if key not in self.violations:
+            self.violations[key] = []
         
         # Clean old violations (we're not monsters)
         cutoff = now - timedelta(seconds=time_window)
-        self.violations[user_id] = [v for v in self.violations[user_id] if v > cutoff]
+        self.violations[key] = [v for v in self.violations[key] if v > cutoff]
         
-        self.violations[user_id].append(now)
-        return len(self.violations[user_id]) >= max_actions
+        self.violations[key].append(now)
+        return len(self.violations[key]) >= max_actions
 
     async def punish_user(self, guild: discord.Guild, user_id: int, action: str):
         """Deliver swift justice with extra sass"""
@@ -302,14 +303,14 @@ class AntiNukeCog(commands.Cog):
             await interaction.response.send_message("You need moderation perms for this. Sorry not sorry.", ephemeral=True)
             return
         
-        if user.id not in self.violations:
+        if (interaction.guild_id, user.id) not in self.violations:
             await interaction.response.send_message(f"✅ {user.mention} has no recent violations. They're clean... for now.")
             return
         
         now = datetime.now()
         _, time_window = self._get_thresholds(interaction.guild_id)
         cutoff = now - timedelta(seconds=time_window)
-        recent_violations = [v for v in self.violations[user.id] if v > cutoff]
+        recent_violations = [v for v in self.violations[(interaction.guild_id, user.id)] if v > cutoff]
         
         if not recent_violations:
             await interaction.response.send_message(f"✅ {user.mention} has no recent violations. Reformed character, perhaps?")
@@ -341,8 +342,8 @@ class AntiNukeCog(commands.Cog):
             await interaction.response.send_message("Admin only. What part of that is confusing?", ephemeral=True)
             return
         
-        if user.id in self.violations:
-            del self.violations[user.id]
+        if (interaction.guild_id, user.id) in self.violations:
+            del self.violations[(interaction.guild_id, user.id)]
             await interaction.response.send_message(f"✅ Cleared violation history for {user.mention}. Fresh start!")
         else:
             await interaction.response.send_message(f"🤷 {user.mention} has no violations to clear. They're already clean.")

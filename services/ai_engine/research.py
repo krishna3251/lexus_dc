@@ -382,10 +382,11 @@ class WebResearchService:
                     if reply.tool_calls:
                         partial = True
                         continue
-                    text, reported = self._browser_evidence(reply.text)
-                    if text:
-                        findings.append(text)
-                    sources.extend(reported)
+                    _, reported = self._browser_evidence(reply.text)
+                    verified = {public_source_url(url) for url in reply.browser_urls}
+                    sources.extend(source for source in reported if source.url in verified)
+                    if not verified:
+                        partial = True
                     queries.append(query)
                 except (ProviderError, TimeoutError):
                     partial = True
